@@ -7,3 +7,6 @@ backend/data/
 node_modules/
 frontend/dist/
 .vite/
+backend/resultados/replay/*.db
+backend/resultados/replay_log.txt
+.pytest_cache/
