@@ -78,7 +78,7 @@ def ejecutar_paper(con, accion, cartera, fecha, precio_ref, cotizacion, limites,
         _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, cantidad * precio, 0.0, "rechazada",
                          f"cantidad {cantidad} menor al mínimo del par ({reglas['minimo_base']} BTC / {reglas['minimo_cotizado']} USD)")
         return False
-    motivo = "simulador local (sin llaves de Alpaca)"
+    motivo, lleno = "simulador local (sin llaves de Alpaca)", None
     if broker:
         try:
             lleno = broker(accion, cantidad, f"bot-{fecha}-{accion}")
@@ -87,16 +87,23 @@ def ejecutar_paper(con, accion, cartera, fecha, precio_ref, cotizacion, limites,
             _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, cantidad * precio, 0.0, "rechazada", str(exc))
             return False
     monto = cantidad * precio
-    costo = monto * config.COSTO
-    if accion == "comprar" and monto + costo > cartera["efectivo"] + 1e-6:
-        _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, monto, 0.0, "rechazada", "saldo insuficiente al precio de llenado")
-        return False
     if accion == "comprar":
-        cartera["efectivo"] -= monto + costo
-        cartera["btc"] = round(cartera["btc"] + cantidad, 9)
+        if lleno and lleno.get("posicion") is not None:
+            recibido = max(lleno["posicion"] - cartera["btc"], 0.0)  # Alpaca cobra su comisión en BTC
+            costo = (cantidad - recibido) * precio
+            cartera["efectivo"] -= monto
+            cartera["btc"] = round(lleno["posicion"], 9)
+        else:
+            costo = monto * config.COSTO
+            if monto + costo > cartera["efectivo"] + 1e-6:
+                _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, monto, 0.0, "rechazada", "saldo insuficiente al precio de llenado")
+                return False
+            cartera["efectivo"] -= monto + costo
+            cartera["btc"] = round(cartera["btc"] + cantidad, 9)
     else:
+        costo = monto * (config.COMISION_ALPACA if lleno else config.COSTO)  # en la venta Alpaca cobra en USD
         cartera["efectivo"] += monto - costo
-        resto = round(max(cartera["btc"] - cantidad, 0.0), 9)
+        resto = lleno["posicion"] if lleno and lleno.get("posicion") is not None else round(max(cartera["btc"] - cantidad, 0.0), 9)
         cartera["btc"] = 0.0 if resto < reglas["minimo_base"] else resto  # polvo de redondeo: no es una posición operable
     _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, monto, costo, "ejecutada_paper", motivo)
     return True

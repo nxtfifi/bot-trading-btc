@@ -193,6 +193,16 @@ def test_orden_rechazada_por_alpaca_no_mueve_la_cartera(entorno, monkeypatch):
     assert db.leer_estado(con)["btc"] == 0
 
 
+def test_compra_en_alpaca_toma_la_posicion_real_tras_comision(entorno, monkeypatch):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
+    lleno = lambda lado, cantidad, id_cliente: {"id": "x", "precio": 60_010.0, "cantidad": cantidad, "posicion": round(cantidad * 0.9975, 9)}
+    correr(con, modelo, broker=lleno)
+    o = dict(con.execute("SELECT * FROM ordenes").fetchone())
+    cartera = db.leer_estado(con)
+    assert cartera["btc"] == round(o["cantidad"] * 0.9975, 9) and abs(o["costo"] - o["monto"] * 0.0025) < 0.01
+
+
 def test_aciertos_se_califican_con_la_vela_siguiente(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))

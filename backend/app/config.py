@@ -24,7 +24,8 @@ HISTORIA_DESDE = os.getenv("HISTORIA_DESDE", "2026-08-01")
 
 # Límites de riesgo: se leen de la configuración del servidor; el LLM no puede cambiarlos.
 CAPITAL_INICIAL = _num("CAPITAL_INICIAL", 50_000)
-COSTO = _num("COSTO", 0.0)
+COSTO = _num("COSTO", 0.0)  # simulador local (MEXC ofrece 0 % de comisión)
+COMISION_ALPACA = _num("COMISION_ALPACA", 0.0025)  # comisión taker de cripto en Alpaca; se registra como costo real
 EXPOSICION_MAX = _num("EXPOSICION_MAX", 1.0)
 PERDIDA_DIARIA_MAX = _num("PERDIDA_DIARIA_MAX", 0.05)
 ANTIGUEDAD_MAX_HORAS = _num("ANTIGUEDAD_MAX_HORAS", 0.25)

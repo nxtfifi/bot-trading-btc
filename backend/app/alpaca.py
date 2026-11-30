@@ -142,7 +142,8 @@ def enviar_orden(simbolo, lado, cantidad, id_cliente):
             raise
     for _ in range(15):
         if orden["status"] == "filled":
-            return {"id": orden["id"], "precio": float(orden["filled_avg_price"]), "cantidad": float(orden["filled_qty"])}
+            return {"id": orden["id"], "precio": float(orden["filled_avg_price"]), "cantidad": float(orden["filled_qty"]),
+                    "posicion": posicion(simbolo)}
         if orden["status"] in ("canceled", "expired", "rejected"):
             raise OrdenRechazada(f"Alpaca dejó la orden en estado {orden['status']}")
         time.sleep(1)
@@ -150,11 +151,14 @@ def enviar_orden(simbolo, lado, cantidad, id_cliente):
     raise OrdenRechazada(f"La orden {orden['id']} no se llenó en 15 s (estado {orden['status']})")
 
 
+def posicion(simbolo):
+    """Cantidad real en la cuenta de paper. Alpaca descuenta su comisión de cripto del activo recibido."""
+    try:
+        return float(_pedir(f"{PAPER}/v2/positions/{simbolo.replace('/', '')}")["qty"])
+    except OrdenRechazada:  # 404: sin posición
+        return 0.0
+
+
 def cuenta():
     a = _pedir(f"{PAPER}/v2/account")
-    try:
-        p = _pedir(f"{PAPER}/v2/positions/{config.SIMBOLO.replace('/', '')}")
-        btc = float(p["qty"])
-    except OrdenRechazada:
-        btc = 0.0
-    return {"efectivo": float(a["cash"]), "patrimonio": float(a["equity"]), "btc": btc, "estado": a["status"]}
+    return {"efectivo": float(a["cash"]), "patrimonio": float(a["equity"]), "btc": posicion(config.SIMBOLO), "estado": a["status"]}
