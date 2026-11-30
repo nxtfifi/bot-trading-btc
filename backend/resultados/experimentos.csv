@@ -1,0 +1,8 @@
+capitulo,modelo,conjunto,variables,semilla,dispositivo,MAE,RMSE,precision_direccional
+agente,cero,TR,cero,no aplica,CPU,0.022840591825606434,0.034226757031787,
+agente,cero,VA,cero,no aplica,CPU,0.016173726202229326,0.022887888591545058,
+agente,lineal_rezagos,TR,20 rezagos,no aplica,CPU,0.02282521738201916,0.03390702018162978,0.5303926842388381
+agente,lineal_rezagos,VA,20 rezagos,no aplica,CPU,0.01624951686124273,0.022780783290543432,0.5263157894736842
+agente,lineal_indicadores,TR,20 rezagos+distancia_sma20+volatilidad20,no aplica,CPU,0.022796852212597488,0.0338544260525596,0.5196342119419043
+agente,lineal_indicadores,VA,20 rezagos+distancia_sma20+volatilidad20,no aplica,CPU,0.01622843354983989,0.02278761402316136,0.5137844611528822
+agente,lineal_rezagos,TE,configuración final congelada,no aplica,CPU,0.016419865800246274,0.023322276784638944,0.46365914786967416

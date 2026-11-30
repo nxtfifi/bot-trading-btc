@@ -1,0 +1,123 @@
+{
+ "version": "lineal-20-rezagos-v2",
+ "simbolo": "BTCUSDT",
+ "frecuencia": "1d",
+ "fuente": "MEXC /api/v3/klines",
+ "objetivo": "close[t+1]/close[t] - 1",
+ "variables": [
+  "lag_0",
+  "lag_1",
+  "lag_2",
+  "lag_3",
+  "lag_4",
+  "lag_5",
+  "lag_6",
+  "lag_7",
+  "lag_8",
+  "lag_9",
+  "lag_10",
+  "lag_11",
+  "lag_12",
+  "lag_13",
+  "lag_14",
+  "lag_15",
+  "lag_16",
+  "lag_17",
+  "lag_18",
+  "lag_19"
+ ],
+ "modelo": "LinearRegression (elegido con RMSE de VA)",
+ "regla": {
+  "umbral": 0.0,
+  "filtro_sma20": false,
+  "criterio": "rendimiento neto de VA con costo 0.10%"
+ },
+ "particiones": [
+  {
+   "conjunto": "TR",
+   "ejemplos": 1859,
+   "primera_emision": "2019-08-21T00:00:00.000",
+   "ultima_emision": "2024-09-21T00:00:00.000",
+   "primer_objetivo": "2019-08-22T00:00:00.000",
+   "ultimo_objetivo": "2024-09-22T00:00:00.000"
+  },
+  {
+   "conjunto": "VA",
+   "ejemplos": 399,
+   "primera_emision": "2024-09-22T00:00:00.000",
+   "ultima_emision": "2025-10-25T00:00:00.000",
+   "primer_objetivo": "2024-09-23T00:00:00.000",
+   "ultimo_objetivo": "2025-10-26T00:00:00.000"
+  },
+  {
+   "conjunto": "TE",
+   "ejemplos": 399,
+   "primera_emision": "2025-10-26T00:00:00.000",
+   "ultima_emision": "2026-11-28T00:00:00.000",
+   "primer_objetivo": "2025-10-27T00:00:00.000",
+   "ultimo_objetivo": "2026-11-29T00:00:00.000"
+  }
+ ],
+ "rmse_va": {
+  "lineal_rezagos": 0.022780783290543432,
+  "lineal_indicadores": 0.02278761402316136
+ },
+ "te": {
+  "metricas": {
+   "MAE": 0.016419865800246274,
+   "RMSE": 0.023322276784638944,
+   "precision_direccional": 0.46365914786967416
+  },
+  "simulacion": {
+   "costo_0.0010": {
+    "estrategia": {
+     "rendimiento_neto": -0.5757832302883763,
+     "max_drawdown": -0.5757832302883763,
+     "operaciones": 182,
+     "operaciones_cerradas": 91,
+     "win_rate": 0.4835164835164835,
+     "costos_totales": 11797.008708035262
+    },
+    "comprar_y_mantener": {
+     "rendimiento_neto": -0.47716404500103016,
+     "max_drawdown": -0.4861988206924619,
+     "operaciones": 2,
+     "operaciones_cerradas": 1,
+     "win_rate": 0.0,
+     "costos_totales": 152.23603133142822
+    }
+   },
+   "costo_0.0000": {
+    "estrategia": {
+     "rendimiento_neto": -0.4911035108990027,
+     "max_drawdown": -0.49259727714515844,
+     "operaciones": 182,
+     "operaciones_cerradas": 91,
+     "win_rate": 0.5274725274725275,
+     "costos_totales": 0.0
+    },
+    "comprar_y_mantener": {
+     "rendimiento_neto": -0.47611732637240367,
+     "max_drawdown": -0.4861988206924619,
+     "operaciones": 2,
+     "operaciones_cerradas": 1,
+     "win_rate": 0.0,
+     "costos_totales": 0.0
+    }
+   }
+  }
+ },
+ "datos_sha256": "18ed93c85d06c9e6cf342086dda076076822c75e02e666b921d2ef2ea66e90ec",
+ "entrenado_utc": "2026-11-30T17:27:10+00:00",
+ "entorno": {
+  "python": "3.11.9",
+  "sklearn": "1.8.0",
+  "pandas": "3.0.1",
+  "plataforma": "Windows-10-10.0.26300-SP0"
+ },
+ "segundos": 3.5,
+ "sha256": {
+  "modelo.json": "66bc8cdb1b0b75a57994a94193af7388a7157bec6590a63ee4fc60c510cc1d98",
+  "escalador.json": "5e20aab028498d0e595a9eb383b0d0de7fad1d4c11db289422c716b1114f17bb"
+ }
+}
