@@ -11,23 +11,24 @@ def _num(nombre, defecto):
     return float(os.getenv(nombre, defecto))
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 API_KEY = os.getenv("BOT_API_KEY", "")
-SIMBOLO = os.getenv("SIMBOLO", "BTCUSDT")
+SIMBOLO = os.getenv("SIMBOLO", "BTC/USD")
+ALPACA_API_KEY = os.getenv("ALPACA_API_KEY", "")
+ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY", "")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODELO = os.getenv("OLLAMA_MODELO", "llama3.2:3b")
 DB_PATH = Path(os.getenv("DB_PATH", RAIZ / "data" / "bot.db"))
-MODELO_DIR = RAIZ / os.getenv("MODELO_DIR", "modelos/lineal-20-rezagos-v2")
-HISTORIA_DESDE = os.getenv("HISTORIA_DESDE", "2019-08-01")
+MODELO_DIR = RAIZ / os.getenv("MODELO_DIR", "modelos/logistica-5min-v1")
+HISTORIA_DESDE = os.getenv("HISTORIA_DESDE", "2026-08-01")
 
 # Límites de riesgo: se leen de la configuración del servidor; el LLM no puede cambiarlos.
 CAPITAL_INICIAL = _num("CAPITAL_INICIAL", 50_000)
 COSTO = _num("COSTO", 0.0)
-DESLIZAMIENTO = _num("DESLIZAMIENTO", 0.0005)
 EXPOSICION_MAX = _num("EXPOSICION_MAX", 1.0)
 PERDIDA_DIARIA_MAX = _num("PERDIDA_DIARIA_MAX", 0.05)
-ANTIGUEDAD_MAX_HORAS = _num("ANTIGUEDAD_MAX_HORAS", 36)
-INTERVALO_SEGUNDOS = int(_num("INTERVALO_SEGUNDOS", 300))
+ANTIGUEDAD_MAX_HORAS = _num("ANTIGUEDAD_MAX_HORAS", 0.25)
+INTERVALO_SEGUNDOS = int(_num("INTERVALO_SEGUNDOS", 20))
 REINTENTOS = int(_num("REINTENTOS", 3))
 
-LIMITES_EDITABLES = {"EXPOSICION_MAX": (0.0, 1.0), "PERDIDA_DIARIA_MAX": (0.0, 0.5), "ANTIGUEDAD_MAX_HORAS": (1.0, 96.0)}
+LIMITES_EDITABLES = {"EXPOSICION_MAX": (0.0, 1.0), "PERDIDA_DIARIA_MAX": (0.0, 0.5), "ANTIGUEDAD_MAX_HORAS": (0.1, 96.0)}

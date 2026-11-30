@@ -27,7 +27,11 @@ interface Estado {
   cartera: { efectivo: number; btc: number; modo: string; motivo_modo?: string }
   limites: Record<string, number>
   costo: number
-  deslizamiento: number
+  frecuencia: string
+  tipo_modelo: string
+  alpaca_paper: boolean
+  aciertos: { decisiones: number; calificadas: number; aciertos: number; tasa: number | null; tasa_modelo: number | null }
+  decisiones: { fecha_vela: string; senal: string; accion_propuesta: string; accion_final: string; estado_riesgo: string; posicion_final: string; rendimiento_siguiente: number | null; acierto: number | null }[]
   ultima_decision: Decision | null
   patrimonio: Punto[]
   errores: Registro[]
@@ -83,8 +87,8 @@ onUnmounted(() => clearInterval(timer))
   <main>
     <header>
       <div>
-        <h1>Agente {{ estado?.simbolo ?? 'BTCUSDT' }} <small>v{{ estado?.version ?? '—' }} · paper trading · datos MEXC</small></h1>
-        <p class="sub" v-if="estado">Modelo {{ estado.modelo }} · umbral {{ pct(estado.regla.umbral, 2) }}{{ estado.regla.filtro_sma20 ? ' + filtro SMA20' : '' }} · costo {{ pct(estado.costo) }} · deslizamiento {{ pct(estado.deslizamiento) }}</p>
+        <h1>Agente {{ estado?.simbolo ?? 'BTC/USD' }} <small>v{{ estado?.version ?? '—' }} · velas de {{ estado?.frecuencia ?? '5 min' }} · Alpaca {{ estado?.alpaca_paper ? 'paper conectado' : 'sin llaves (simulador local)' }}</small></h1>
+        <p class="sub" v-if="estado">Modelo {{ estado.modelo }} · compra si P(sube) &gt; {{ pct(0.5 + estado.regla.umbral, 1) }} · costo {{ pct(estado.costo) }} · compra al ask, vende al bid</p>
       </div>
       <span class="modo" :data-modo="estado?.cartera.modo" :title="estado?.cartera.motivo_modo">{{ estado?.cartera.modo ?? '...' }}</span>
     </header>
@@ -102,6 +106,8 @@ onUnmounted(() => clearInterval(timer))
     </section>
 
     <section v-if="estado" class="tarjetas">
+      <div class="destacada"><h2>Aciertos</h2><p>{{ estado.aciertos.tasa === null ? '—' : pct(estado.aciertos.tasa, 1) }}</p>
+        <small>{{ estado.aciertos.aciertos }} de {{ estado.aciertos.calificadas }} calificadas · modelo {{ estado.aciertos.tasa_modelo === null ? '—' : pct(estado.aciertos.tasa_modelo, 1) }}</small></div>
       <div><h2>Patrimonio</h2><p>{{ usd(total) }}</p></div>
       <div><h2>Efectivo</h2><p>{{ usd(estado.cartera.efectivo) }}</p></div>
       <div><h2>Posición BTC</h2><p>{{ estado.cartera.btc.toFixed(6) }}</p></div>
@@ -111,9 +117,9 @@ onUnmounted(() => clearInterval(timer))
     <section v-if="estado?.ultima_decision" class="bloque">
       <h2>Última decisión · vela del {{ estado.ultima_decision.fecha_vela }} (UTC, cerrada)</h2>
       <dl>
-        <dt>Pronóstico t+1</dt><dd>{{ pct(estado.ultima_decision.pronostico, 3) }}</dd>
+        <dt>{{ estado.tipo_modelo === 'logistica' ? 'P(sube) siguiente vela' : 'Pronóstico t+1' }}</dt><dd>{{ pct(estado.ultima_decision.pronostico, estado.tipo_modelo === 'logistica' ? 1 : 3) }}</dd>
         <dt>Distancia SMA20</dt><dd>{{ pct(estado.ultima_decision.distancia_sma20) }}</dd>
-        <dt>Volatilidad 20d</dt><dd>{{ pct(estado.ultima_decision.volatilidad20) }}</dd>
+        <dt>Volatilidad 20 velas</dt><dd>{{ pct(estado.ultima_decision.volatilidad20) }}</dd>
         <dt>Señal del modelo</dt><dd>{{ estado.ultima_decision.senal }}</dd>
         <dt>Propuesta LLM</dt><dd>{{ estado.ultima_decision.accion_llm ?? 'sin LLM' }}<span v-if="estado.ultima_decision.latencia_llm"> ({{ estado.ultima_decision.latencia_llm }} s)</span></dd>
         <dt>Motivo</dt><dd>{{ estado.ultima_decision.justificacion }}</dd>
@@ -122,6 +128,19 @@ onUnmounted(() => clearInterval(timer))
       </dl>
     </section>
     <p v-else-if="estado">Aún no hay decisiones. Inicia el bot y corre un ciclo.</p>
+
+    <section v-if="estado?.decisiones.length" class="bloque">
+      <h2>Últimas decisiones (acierto = quedó comprado y subió, o en efectivo y bajó)</h2>
+      <div class="tabla"><table>
+        <thead><tr><th>Vela (UTC)</th><th>Señal</th><th>Propuesta</th><th>Final</th><th>Posición</th><th>Vela siguiente</th><th>Acierto</th></tr></thead>
+        <tbody><tr v-for="d in estado.decisiones" :key="d.fecha_vela">
+          <td>{{ d.fecha_vela.slice(5).replace('T', ' ') }}</td><td>{{ d.senal }}</td><td>{{ d.accion_propuesta }}</td>
+          <td :class="d.estado_riesgo">{{ d.accion_final }}</td><td>{{ d.posicion_final }}</td>
+          <td>{{ d.rendimiento_siguiente === null ? 'pendiente' : pct(d.rendimiento_siguiente, 3) }}</td>
+          <td>{{ d.acierto === null ? '—' : d.acierto ? '✔' : '✘' }}</td>
+        </tr></tbody>
+      </table></div>
+    </section>
 
     <section v-if="estado" class="bloque">
       <h2>Límites de riesgo (solo el servidor los cambia)</h2>
@@ -173,6 +192,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .registros { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
 ul { margin: 0; padding-left: 18px; font-size: .85rem; }
 li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.destacada { border-color: #2a78d6 !important; }
+.tarjetas small { color: #888; font-size: .75rem; }
+.tabla { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .85rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #8883; white-space: nowrap; }
+th { color: #888; font-weight: 500; }
 .error { color: #eb6834; }
 .aviso { color: #2a78d6; }
 </style>

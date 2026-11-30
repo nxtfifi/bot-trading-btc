@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS velas_procesadas (fecha_vela TEXT PRIMARY KEY, cierre
 CREATE TABLE IF NOT EXISTS decisiones (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha_vela TEXT NOT NULL, cierre REAL NOT NULL,
     pronostico REAL NOT NULL, distancia_sma20 REAL, volatilidad20 REAL, senal TEXT NOT NULL, accion_llm TEXT, justificacion TEXT,
     latencia_llm REAL, accion_propuesta TEXT NOT NULL, accion_final TEXT NOT NULL, estado_riesgo TEXT NOT NULL, motivo_riesgo TEXT,
+    posicion_final TEXT NOT NULL, rendimiento_siguiente REAL, acierto INTEGER, acierto_modelo INTEGER,
     modelo_version TEXT NOT NULL, creada_utc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ordenes (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha_vela TEXT NOT NULL, lado TEXT NOT NULL,
     precio_referencia REAL, precio_ejecucion REAL, cantidad REAL, monto REAL, costo REAL, estado TEXT NOT NULL, motivo TEXT,

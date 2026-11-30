@@ -1,7 +1,7 @@
 """Pruebas automatizadas de los nueve errores que exige el protocolo y de los controles de riesgo.
 
 Uso: cd backend && python -m pytest -q
-No tocan MEXC ni Ollama reales: se sustituyen por dobles controlados.
+No tocan Alpaca ni Ollama reales: se sustituyen por dobles controlados.
 """
 import json
 import urllib.error
@@ -12,26 +12,27 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from app import ciclo, config, db, llm, mexc
+from app import alpaca, ciclo, config, db, llm
 from app.modelo import Modelo
 
-REGLAS = mexc.REGLAS_RESPALDO
-AHORA = datetime(2026, 11, 30, 1, 0, tzinfo=timezone.utc)
+REGLAS = alpaca.REGLAS_RESPALDO
+AHORA = datetime(2026, 11, 30, 18, 0, 30, tzinfo=timezone.utc)
+COT = {"compra": 59_990.0, "venta": 60_010.0, "medio": 60_000.0}
 
 
-def velas_sinteticas(n=120, fin=AHORA, subida=True):
-    dias = pd.date_range(end=(fin - timedelta(days=1)).date(), periods=n, freq="D", tz="UTC")
-    rng = np.random.default_rng(0)
-    close = 60_000 * np.cumprod(1 + rng.normal(0.002 if subida else -0.002, 0.01, n))
-    ot = np.array([int(d.timestamp()) * 1000 for d in dias], dtype="int64")
-    return pd.DataFrame({"open_time": ot, "open": close, "high": close * 1.01, "low": close * 0.99, "close": close,
-                         "volume": 1.0, "close_time": ot + 86_399_999, "volume_quote": 1.0, "fecha": dias})
+def velas_sinteticas(n=120, fin=AHORA):
+    ultima = pd.Timestamp(fin).floor("5min") - pd.Timedelta("5min")
+    fechas = pd.date_range(end=ultima, periods=n, freq="5min", tz="UTC")
+    close = 60_000 * np.cumprod(1 + np.random.default_rng(0).normal(0, 0.001, n))
+    ot = np.array([int(f.timestamp()) * 1000 for f in fechas], dtype="int64")
+    return pd.DataFrame({"open": close, "high": close * 1.001, "low": close * 0.999, "close": close, "volume": 1.0, "vwap": close,
+                         "operaciones": 5, "fecha": fechas, "open_time": ot, "close_time": ot + alpaca.VELA_MS - 1})
 
 
 @pytest.fixture
 def entorno(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "bot.db")
-    monkeypatch.setattr(mexc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(alpaca.time, "sleep", lambda s: None)
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     con = db.conectar()
     cartera = db.leer_estado(con)
@@ -50,16 +51,20 @@ def ordenes(con, estado="ejecutada_paper"):
     return con.execute("SELECT COUNT(*) FROM ordenes WHERE estado=?", (estado,)).fetchone()[0]
 
 
+def correr(con, modelo, velas=None, ahora=AHORA, **kw):
+    return ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas() if velas is None else velas, ahora=ahora, cotizacion=COT, **kw)
+
+
 # 1. API sin respuesta o con límite de solicitudes: reintentos limitados con espera creciente y pausa.
-def test_1_mexc_limite_de_solicitudes_reintenta_y_pausa(entorno, monkeypatch):
+def test_1_api_limite_de_solicitudes_reintenta_y_pausa(entorno, monkeypatch):
     con, modelo = entorno
     esperas, llamadas = [], []
-    monkeypatch.setattr(mexc.time, "sleep", esperas.append)
+    monkeypatch.setattr(alpaca.time, "sleep", esperas.append)
 
     def falla(req, timeout):
         llamadas.append(1)
         raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
-    monkeypatch.setattr(mexc.urllib.request, "urlopen", falla)
+    monkeypatch.setattr(alpaca.urllib.request, "urlopen", falla)
     r = ciclo.correr_ciclo(con, modelo, REGLAS, ahora=AHORA)
     assert r["resultado"] == "pausado" and "429" in r["mensaje"]
     assert len(llamadas) == config.REINTENTOS and esperas == [2, 4]
@@ -70,7 +75,7 @@ def test_1_mexc_limite_de_solicitudes_reintenta_y_pausa(entorno, monkeypatch):
 def test_2_dato_atrasado(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok())
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(fin=AHORA - timedelta(days=3)), ahora=AHORA, precio_ejecucion=60_000)
+    r = correr(con, modelo, velas=velas_sinteticas(fin=AHORA - timedelta(hours=1)))
     assert r["resultado"] == "pausado" and "atrasado" in r["mensaje"] and ordenes(con) == 0
 
 
@@ -78,35 +83,34 @@ def test_2_dato_atrasado(entorno, monkeypatch):
 def test_3_ollama_detenido(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(config, "OLLAMA_URL", "http://127.0.0.1:9")
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(), ahora=AHORA, precio_ejecucion=60_000)
+    r = correr(con, modelo)
     assert r["resultado"] == "pausado" and r["etapa"] == "llm" and ordenes(con) == 0
     assert con.execute("SELECT COUNT(*) FROM errores WHERE etapa='llm'").fetchone()[0] == 1
 
 
-# 4. JSON inválido o acción no permitida: se rechaza y no se opera.
-@pytest.mark.parametrize("respuesta", ["no soy json", json.dumps({"accion": "vender_en_corto", "simbolo": "BTCUSDT", "fecha_vela": "x", "justificacion": "y"}),
-                                       json.dumps({"accion": "comprar", "simbolo": "ETHUSDT", "fecha_vela": "x", "justificacion": "y"})])
+# 4. JSON inválido o acción/símbolo no permitido: se rechaza y no se opera.
+@pytest.mark.parametrize("respuesta", ["no soy json", json.dumps({"accion": "vender_en_corto", "simbolo": "BTC/USD", "fecha_vela": "x", "justificacion": "y"}),
+                                       json.dumps({"accion": "comprar", "simbolo": "ETH/USD", "fecha_vela": "x", "justificacion": "y"})])
 def test_4_json_invalido(entorno, monkeypatch, respuesta):
     con, modelo = entorno
-    monkeypatch.setattr(llm, "_post", lambda ruta, cuerpo, timeout=90: {"response": respuesta})
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(), ahora=AHORA, precio_ejecucion=60_000)
+    monkeypatch.setattr(llm, "_post", lambda ruta, cuerpo, timeout=300: {"response": respuesta})
+    r = correr(con, modelo)
     assert r["resultado"] == "pausado" and r["etapa"] == "llm_json" and ordenes(con) == 0
 
 
-# 5. Clave incorrecta o ausente: 401 en todos los endpoints protegidos, incluidos iniciar, detener y cambiar configuración.
+# 5. Clave incorrecta o ausente: 401 en todas las rutas protegidas, incluidas iniciar, detener y cambiar configuración.
 def test_5_clave_incorrecta(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "bot.db")
     monkeypatch.setattr(config, "API_KEY", "clave-correcta")
-    monkeypatch.setattr(mexc, "reglas_par", lambda s: REGLAS)
+    monkeypatch.setattr(alpaca, "reglas_par", lambda s: REGLAS)
     from app.main import app
     with TestClient(app) as c:
         for metodo, ruta in [("get", "/estado"), ("post", "/control/iniciar"), ("post", "/control/detener"), ("put", "/config"),
-                             ("post", "/ciclo"), ("get", "/llm/info"), ("post", "/posicion/liquidar")]:
+                             ("post", "/ciclo"), ("get", "/llm/info"), ("post", "/posicion/liquidar"), ("get", "/alpaca/cuenta")]:
             assert getattr(c, metodo)(ruta).status_code == 401
             assert getattr(c, metodo)(ruta, headers={"X-API-Key": "otra"}).status_code == 401
         assert c.get("/estado", headers={"X-API-Key": "clave-correcta"}).status_code == 200
-        r = c.put("/config", headers={"X-API-Key": "clave-correcta"}, json={"EXPOSICION_MAX": 3})
-        assert r.status_code == 422
+        assert c.put("/config", headers={"X-API-Key": "clave-correcta"}, json={"EXPOSICION_MAX": 3}).status_code == 422
 
 
 # 6. Saldo insuficiente: la compra se rechaza.
@@ -117,7 +121,7 @@ def test_6_saldo_insuficiente(entorno, monkeypatch):
     db.guardar_estado(con, cartera)
     con.commit()
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(), ahora=AHORA, precio_ejecucion=60_000)
+    r = correr(con, modelo)
     assert r["estado_riesgo"] == "rechazada" and "saldo insuficiente" in r["motivo"] and ordenes(con) == 0
 
 
@@ -126,8 +130,8 @@ def test_7_vela_duplicada(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
     v = velas_sinteticas()
-    assert ciclo.correr_ciclo(con, modelo, REGLAS, velas=v, ahora=AHORA, precio_ejecucion=60_000)["resultado"] == "procesada"
-    assert ciclo.correr_ciclo(con, modelo, REGLAS, velas=v, ahora=AHORA, precio_ejecucion=60_000)["resultado"] == "sin_cambios"
+    assert correr(con, modelo, velas=v)["resultado"] == "procesada"
+    assert correr(con, modelo, velas=v)["resultado"] == "sin_cambios"
     assert ordenes(con) == 1 and con.execute("SELECT COUNT(*) FROM decisiones").fetchone()[0] == 1
 
 
@@ -136,12 +140,12 @@ def test_8_reinicio_recupera_estado(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
     v = velas_sinteticas()
-    ciclo.correr_ciclo(con, modelo, REGLAS, velas=v, ahora=AHORA, precio_ejecucion=60_000)
+    correr(con, modelo, velas=v)
     antes = db.leer_estado(con)
     con.close()
     con2 = db.conectar()
     assert db.leer_estado(con2) == antes and antes["btc"] > 0
-    assert ciclo.correr_ciclo(con2, Modelo(), REGLAS, velas=v, ahora=AHORA, precio_ejecucion=60_000)["resultado"] == "sin_cambios"
+    assert correr(con2, Modelo(), velas=v)["resultado"] == "sin_cambios"
     assert ordenes(con2) == 1
     con2.close()
 
@@ -151,12 +155,12 @@ def test_9_detener(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
     v = velas_sinteticas()
-    ciclo.correr_ciclo(con, modelo, REGLAS, velas=v.iloc[:-1], ahora=AHORA - timedelta(days=1), precio_ejecucion=60_000)
+    correr(con, modelo, velas=v.iloc[:-1], ahora=AHORA - timedelta(minutes=5))
     cartera = db.leer_estado(con)
     cartera["modo"] = "detenido"
     db.guardar_estado(con, cartera)
     con.commit()
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=v, ahora=AHORA, precio_ejecucion=60_000)
+    r = correr(con, modelo, velas=v)
     assert r["resultado"] == "detenido" and ordenes(con) == 1 and db.leer_estado(con)["btc"] == cartera["btc"] > 0
 
 
@@ -164,24 +168,52 @@ def test_9_detener(entorno, monkeypatch):
 def test_llm_no_salta_riesgo_venta_sin_posicion(entorno, monkeypatch):
     con, modelo = entorno
     monkeypatch.setattr(llm, "proponer", llm_ok("vender"))
-    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(), ahora=AHORA, precio_ejecucion=60_000)
+    r = correr(con, modelo)
     assert r["estado_riesgo"] == "rechazada" and "cortos" in r["motivo"] and ordenes(con) == 0
 
 
-def test_exposicion_y_precision_del_par(entorno, monkeypatch):
+def test_exposicion_precio_ask_y_paso_del_par(entorno, monkeypatch):
     con, modelo = entorno
     db.guardar_limites(con, {**db.leer_limites(con), "EXPOSICION_MAX": 0.5})
     monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
-    ciclo.correr_ciclo(con, modelo, REGLAS, velas=velas_sinteticas(), ahora=AHORA, precio_ejecucion=60_000)
+    correr(con, modelo)
     o = dict(con.execute("SELECT * FROM ordenes").fetchone())
-    assert o["monto"] <= 25_000 + 1e-6 and abs(o["cantidad"] / REGLAS["paso_base"] - round(o["cantidad"] / REGLAS["paso_base"])) < 1e-6
+    assert o["monto"] <= 25_000 + 1e-6 and o["precio_ejecucion"] == COT["venta"]
+    assert abs(o["cantidad"] / REGLAS["paso_base"] - round(o["cantidad"] / REGLAS["paso_base"])) < 1e-6
 
 
-def test_datos_con_huecos_y_duplicados():
+def test_orden_rechazada_por_alpaca_no_mueve_la_cartera(entorno, monkeypatch):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
+
+    def rechaza(lado, cantidad, id_cliente):
+        raise alpaca.OrdenRechazada("Alpaca respondió 403: insufficient balance")
+    r = correr(con, modelo, broker=rechaza)
+    assert r["estado_riesgo"] == "rechazada" and ordenes(con) == 0 and ordenes(con, "rechazada") == 1
+    assert db.leer_estado(con)["btc"] == 0
+
+
+def test_aciertos_se_califican_con_la_vela_siguiente(entorno, monkeypatch):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
     v = velas_sinteticas()
-    with pytest.raises(mexc.DatosInvalidos, match="duplicadas"):
-        mexc.validar_velas(pd.concat([v, v.iloc[[-1]]]), AHORA)
-    with pytest.raises(mexc.DatosInvalidos, match="huecos"):
-        mexc.validar_velas(v.drop(index=50), AHORA)
-    with pytest.raises(mexc.DatosInvalidos, match="vacío"):
-        mexc.validar_velas(v.iloc[0:0], AHORA)
+    correr(con, modelo, velas=v.iloc[:-1], ahora=AHORA - timedelta(minutes=5))
+    correr(con, modelo, velas=v)
+    d = dict(con.execute("SELECT * FROM decisiones ORDER BY id LIMIT 1").fetchone())
+    subio = v.close.iloc[-1] > v.close.iloc[-2]
+    assert d["posicion_final"] == "comprado" and d["acierto"] == int(subio)
+
+
+def test_datos_con_duplicados_vacio_y_vela_abierta():
+    v = velas_sinteticas()
+    with pytest.raises(alpaca.DatosInvalidos, match="duplicadas"):
+        alpaca.validar_velas(pd.concat([v, v.iloc[[-1]]]), AHORA)
+    with pytest.raises(alpaca.DatosInvalidos, match="vacío"):
+        alpaca.validar_velas(v.iloc[0:0], AHORA)
+    with pytest.raises(alpaca.DatosInvalidos, match="abierta"):
+        alpaca.validar_velas(v, AHORA - timedelta(minutes=3))
+
+
+def test_url_distinta_a_paper_bloqueada():
+    with pytest.raises(alpaca.OrdenRechazada, match="no permitida"):
+        alpaca._pedir("https://api.alpaca.markets/v2/orders", "POST", {})

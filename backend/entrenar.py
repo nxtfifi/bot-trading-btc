@@ -1,5 +1,6 @@
 """Entrena, selecciona con VA, congela y evalúa TE una sola vez. Genera el modelo versionado que carga el agente.
 
+Frecuencia: velas de 5 minutos de BTC/USD en Alpaca. Métrica principal: aciertos (precisión direccional).
 Uso: python entrenar.py
 """
 import hashlib
@@ -12,152 +13,147 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import sklearn
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-from app import config, mexc
-from app.modelo import INDICADORES, LAGS, objetivo, variables
+from app import alpaca, config
+from app.modelo import INDICADORES, LAGS, MICRO, objetivo, variables, ventana_completa
 
 VERSION = config.MODELO_DIR.name
 SALIDA = config.RAIZ / "resultados"
-UMBRALES = [0.0, 0.001, 0.002, 0.003, 0.005]
-COSTO_PRACTICA = 0.001
+UMBRALES = {"logistica": [0.0, 0.005, 0.01, 0.02, 0.03], "lineal": [0.0, 0.00002, 0.00005, 0.0001, 0.0002]}
+DESLIZAMIENTO = 0.0002  # medio diferencial compra-venta observado en Alpaca (~0.04 %)
 
 
-def simular(t, senal, costo, capital=100_000.0):
-    """Señal al cierre de t, ejecución en la apertura de t+1, valoración al cierre de t+1.
-    Sin cortos ni apalancamiento; costo solo cuando cambia la posición; se liquida al último cierre."""
-    efectivo, btc, filas, cerradas, entrada, ops = capital, 0.0, [], [], None, 0
-    for i, fila in enumerate(t.itertuples()):
-        precio, costo_dia = fila.open_sig, 0.0
-        if senal[i] and btc == 0:
-            btc = efectivo / (precio * (1 + costo))
-            costo_dia = btc * precio * costo
-            entrada, efectivo, ops = efectivo, 0.0, ops + 1
-        elif not senal[i] and btc > 0:
-            bruto = btc * precio
-            costo_dia = bruto * costo
-            efectivo, btc, ops = bruto - costo_dia, 0.0, ops + 1
-            cerradas.append(efectivo - entrada)
-        if i == len(t) - 1 and btc > 0:
-            bruto = btc * fila.close_sig
-            costo_dia += bruto * costo
-            efectivo, btc, ops = bruto - bruto * costo, 0.0, ops + 1
-            cerradas.append(efectivo - entrada)
-        total = efectivo + btc * fila.close_sig
-        filas.append({"fecha_ejecucion": fila.fecha_obj, "precio_ejecucion": precio, "senal": "comprar" if senal[i] else "efectivo",
-                      "posicion_btc": btc, "efectivo": efectivo, "costos": costo_dia, "patrimonio": total})
-    sim = pd.DataFrame(filas)
-    pat = sim.patrimonio
-    return sim, {"rendimiento_neto": pat.iloc[-1] / capital - 1, "max_drawdown": float((pat / pat.cummax() - 1).min()),
-                 "operaciones": ops, "operaciones_cerradas": len(cerradas),
-                 "win_rate": (np.mean([g > 0 for g in cerradas]) if cerradas else None), "costos_totales": float(sim.costos.sum())}
+def aciertos(senal, real):
+    """Acierto: quedó comprado y la vela siguiente subió, o quedó en efectivo y bajó. Sin cambio de precio = no se cuenta."""
+    valido = real != 0
+    ok = np.where(senal, real > 0, real < 0)
+    return float(ok[valido].mean())
 
 
-def metricas(pred, real):
-    err = pred - real
-    no_cero = (real != 0) & (pred != 0)
-    return {"MAE": float(np.mean(np.abs(err))), "RMSE": float(np.sqrt(np.mean(err ** 2))),
-            "precision_direccional": float(np.mean(np.sign(pred[no_cero]) == np.sign(real[no_cero]))) if no_cero.any() else None}
+def direccional(pred, base, real):
+    valido = (real != 0) & (pred != base)
+    return float(np.mean(np.sign(pred[valido] - base) == np.sign(real[valido])))
+
+
+def simular(t, senal, capital=50_000.0):
+    """Señal al cierre de t, ejecución a la apertura de t+1 con deslizamiento, valoración al cierre de t+1."""
+    eq, pos, ops, entrada, cerradas, serie = capital, False, 0, None, [], []
+    for i, f in enumerate(t.itertuples()):
+        if senal[i] and not pos:
+            eq *= (1 - DESLIZAMIENTO) * f.close_sig / f.open_sig
+            pos, ops, entrada = True, ops + 1, serie[-1] if serie else capital
+        elif senal[i] and pos:
+            eq *= f.close_sig / prev
+        elif not senal[i] and pos:
+            eq *= f.open_sig / prev * (1 - DESLIZAMIENTO)
+            pos, ops = False, ops + 1
+            cerradas.append(eq - entrada)
+        prev = f.close_sig
+        serie.append(eq)
+    s = pd.Series(serie)
+    return {"rendimiento_neto": s.iloc[-1] / capital - 1, "max_drawdown": float((s / s.cummax() - 1).min()), "operaciones": ops,
+            "win_rate": float(np.mean([g > 0 for g in cerradas])) if cerradas else None}
 
 
 def main():
     t0 = time.time()
-    df = mexc.velas_cerradas(config.SIMBOLO)
+    df = alpaca.velas_cerradas(config.SIMBOLO, desde=config.HISTORIA_DESDE)
+    SALIDA.mkdir(exist_ok=True)
+    df.to_csv(SALIDA / "datos_btcusd_5min.csv.gz", index=False)
     datos = pd.concat([df[["fecha", "open", "close"]], variables(df), objetivo(df).rename("y")], axis=1)
-    datos["open_sig"], datos["close_sig"] = df.open.shift(-1), df.close.shift(-1)
-    datos["fecha_obj"] = df.fecha.shift(-1)
-    futura = datos.iloc[[-1]]
-    datos = datos.dropna().reset_index(drop=True)
+    datos["open_sig"], datos["close_sig"], datos["fecha_obj"] = df.open.shift(-1), df.close.shift(-1), df.fecha.shift(-1)
+    siguiente_contigua = df.open_time.shift(-1) - df.open_time == alpaca.VELA_MS
+    valido = ventana_completa(df, alpaca.VELA_MS) & siguiente_contigua
+    descartadas = int((~valido).sum())
+    datos = datos[valido].dropna().reset_index(drop=True)
     n = len(datos)
     a, b = int(n * 0.70), int(n * 0.85)
     tr, va, te = datos.iloc[:a], datos.iloc[a:b], datos.iloc[b:]
     assert tr.fecha_obj.max() < va.fecha_obj.min() and va.fecha_obj.max() < te.fecha_obj.min(), "Particiones traslapadas"
-    particiones = pd.DataFrame([{"conjunto": k, "ejemplos": len(v), "primera_emision": v.fecha.min().date(), "ultima_emision": v.fecha.max().date(),
-                                 "primer_objetivo": v.fecha_obj.min().date(), "ultimo_objetivo": v.fecha_obj.max().date()}
-                                for k, v in (("TR", tr), ("VA", va), ("TE", te))])
+    particiones = pd.DataFrame([{"conjunto": k, "ejemplos": len(v), "primera_emision": v.fecha.min(), "ultima_emision": v.fecha.max(),
+                                 "primer_objetivo": v.fecha_obj.min(), "ultimo_objetivo": v.fecha_obj.max(),
+                                 "proporcion_sube": float((v.y > 0).mean())} for k, v in (("TR", tr), ("VA", va), ("TE", te))])
 
-    candidatos = {"cero": None, "lineal_rezagos": LAGS, "lineal_indicadores": LAGS + INDICADORES}
+    candidatos = {"lineal_rezagos": ("lineal", LAGS), "lineal_indicadores": ("lineal", LAGS + INDICADORES),
+                  "logistica_rezagos": ("logistica", LAGS), "logistica_completa": ("logistica", LAGS + INDICADORES + MICRO)}
     exp, ajustes = [], {}
-    for nombre, cols in candidatos.items():
-        if cols is None:
-            preds = {k: np.zeros(len(v)) for k, v in (("TR", tr), ("VA", va))}
+    for k, v in (("TR", tr), ("VA", va)):
+        exp += [{"modelo": "siempre_efectivo", "conjunto": k, "aciertos": aciertos(np.zeros(len(v), bool), v.y.to_numpy())},
+                {"modelo": "siempre_comprado", "conjunto": k, "aciertos": aciertos(np.ones(len(v), bool), v.y.to_numpy())}]
+    for nombre, (tipo, cols) in candidatos.items():
+        esc = StandardScaler().fit(tr[cols])
+        if tipo == "logistica":
+            mod = LogisticRegression(max_iter=3000).fit(esc.transform(tr[cols]), tr.y > 0)
+            pred = lambda v: mod.predict_proba(esc.transform(v[cols]))[:, 1]
+            base = 0.5
         else:
-            esc = StandardScaler().fit(tr[cols])
             mod = LinearRegression().fit(esc.transform(tr[cols]), tr.y)
-            ajustes[nombre] = (cols, esc, mod)
-            preds = {k: mod.predict(esc.transform(v[cols])) for k, v in (("TR", tr), ("VA", va))}
+            pred = lambda v: mod.predict(esc.transform(v[cols]))
+            base = 0.0
+        ajustes[nombre] = (tipo, cols, esc, mod, pred, base)
         for k, v in (("TR", tr), ("VA", va)):
-            exp.append({"capitulo": "agente", "modelo": nombre, "conjunto": k, "variables": "cero" if cols is None else "+".join(["20 rezagos"] + [c for c in cols if c in INDICADORES]),
-                        "semilla": "no aplica", "dispositivo": "CPU", **metricas(preds[k], v.y.to_numpy())})
+            p = pred(v)
+            exp.append({"modelo": nombre, "conjunto": k, "variables": len(cols), "aciertos": aciertos(p > base, v.y.to_numpy()),
+                        "precision_direccional": direccional(p, base, v.y.to_numpy()),
+                        "RMSE": float(np.sqrt(np.mean((p - v.y) ** 2))) if tipo == "lineal" else None})
     exp = pd.DataFrame(exp)
-    va_rmse = exp[(exp.conjunto == "VA") & (exp.modelo != "cero")].set_index("modelo").RMSE
-    elegido = va_rmse.idxmin()
-    cols, esc, mod = ajustes[elegido]
+    va_dir = exp[(exp.conjunto == "VA") & exp.precision_direccional.notna()].set_index("modelo").precision_direccional
+    elegido = va_dir.idxmax()
+    tipo, cols, esc, mod, pred, base = ajustes[elegido]
 
-    # Regla de señal: umbral y filtro SMA20 elegidos con el rendimiento neto de VA (empate: menor drawdown).
-    pred_va = mod.predict(esc.transform(va[cols]))
+    p_va = pred(va)
     reglas = []
-    for u in UMBRALES:
-        for filtro in (False, True):
-            senal = (pred_va > u) & ((va.distancia_sma20 > 0).to_numpy() if filtro else True)
-            _, m = simular(va, senal, COSTO_PRACTICA)
-            reglas.append({"umbral": u, "filtro_sma20": filtro, **{f"VA_{k}": v for k, v in m.items()}})
-    reglas = pd.DataFrame(reglas).sort_values(["VA_rendimiento_neto", "VA_max_drawdown"], ascending=[False, False])
-    regla = reglas.iloc[0]
-    umbral, filtro = float(regla.umbral), bool(regla.filtro_sma20)
+    for u in UMBRALES[tipo]:
+        s = p_va > base + u
+        reglas.append({"umbral": u, "VA_aciertos": aciertos(s, va.y.to_numpy()), "VA_fraccion_comprado": float(s.mean()),
+                       **{f"VA_{k}": v for k, v in simular(va, s).items()}})
+    reglas = pd.DataFrame(reglas).sort_values(["VA_aciertos", "VA_rendimiento_neto"], ascending=False)
+    umbral = float(reglas.iloc[0].umbral)
 
     # Configuración congelada. Desde aquí se abre TE una sola vez.
     carpeta = config.MODELO_DIR
     carpeta.mkdir(parents=True, exist_ok=True)
-    (carpeta / "modelo.json").write_text(json.dumps({"columnas": cols, "coef": mod.coef_.tolist(), "intercepto": float(mod.intercept_)}, indent=1), encoding="utf-8")
+    coef = mod.coef_.ravel()
+    intercepto = float(np.ravel(mod.intercept_)[0])
+    (carpeta / "modelo.json").write_text(json.dumps({"tipo": tipo, "columnas": cols, "coef": coef.tolist(), "intercepto": intercepto}, indent=1), encoding="utf-8")
     (carpeta / "escalador.json").write_text(json.dumps({"columnas": cols, "media": esc.mean_.tolist(), "escala": esc.scale_.tolist(),
                                                          "ajustado_con": "TR"}, indent=1), encoding="utf-8")
-
-    pred_te = mod.predict(esc.transform(te[cols]))
-    senal_te = (pred_te > umbral) & ((te.distancia_sma20 > 0).to_numpy() if filtro else True)
-    m_te = metricas(pred_te, te.y.to_numpy())
-    resultados_te = {}
-    for costo in (COSTO_PRACTICA, config.COSTO):
-        sim, m = simular(te, senal_te, costo)
-        _, bh = simular(te, np.ones(len(te), bool), costo)
-        resultados_te[f"costo_{costo:.4f}"] = {"estrategia": m, "comprar_y_mantener": bh}
-        if costo == COSTO_PRACTICA:
-            SALIDA.mkdir(exist_ok=True)
-            sim.to_csv(SALIDA / "simulacion_TE.csv", index=False)
-
-    exp = pd.concat([exp, pd.DataFrame([{"capitulo": "agente", "modelo": elegido, "conjunto": "TE", "variables": "configuración final congelada",
-                                         "semilla": "no aplica", "dispositivo": "CPU", **m_te}])])
+    p_te = pred(te)
+    s_te = p_te > base + umbral
+    te_m = {"aciertos": aciertos(s_te, te.y.to_numpy()), "precision_direccional": direccional(p_te, base, te.y.to_numpy()),
+            "aciertos_siempre_efectivo": aciertos(np.zeros(len(te), bool), te.y.to_numpy()),
+            "aciertos_siempre_comprado": aciertos(np.ones(len(te), bool), te.y.to_numpy()),
+            "fraccion_comprado": float(s_te.mean()), "estrategia": simular(te, s_te), "comprar_y_mantener": simular(te, np.ones(len(te), bool))}
+    exp = pd.concat([exp, pd.DataFrame([{"modelo": elegido, "conjunto": "TE", "variables": len(cols), "aciertos": te_m["aciertos"],
+                                         "precision_direccional": te_m["precision_direccional"]}])])
+    exp.insert(0, "dispositivo", "CPU")
     exp.to_csv(SALIDA / "experimentos.csv", index=False)
     reglas.to_csv(SALIDA / "reglas_VA.csv", index=False)
     particiones.to_csv(SALIDA / "particiones.csv", index=False)
-    pd.DataFrame({"fecha_emision": te.fecha.dt.date, "fecha_objetivo": te.fecha_obj.dt.date, "real": te.y, "estimado": pred_te,
-                  "error": pred_te - te.y, "senal": np.where(senal_te, "comprar", "efectivo")}).to_csv(SALIDA / "predicciones_TE.csv", index=False)
-    pf = float(mod.predict(esc.transform(futura[cols]))[0])
-    sf = pf > umbral and (not filtro or float(futura.distancia_sma20.iloc[0]) > 0)
-    pd.DataFrame([{"fecha_corte": futura.fecha.iloc[0].date(), "proximo_periodo": (futura.fecha.iloc[0] + pd.Timedelta(days=1)).date(),
-                   "rendimiento_estimado": pf, "senal": "comprar" if sf else "efectivo", "real": None}]).to_csv(SALIDA / "prediccion_futura.csv", index=False)
+    pd.DataFrame({"emision": te.fecha, "objetivo": te.fecha_obj, "real": te.y, "estimado": p_te, "senal": np.where(s_te, "comprar", "efectivo"),
+                  "acierto": np.where(te.y == 0, None, np.where(s_te, te.y > 0, te.y < 0))}).to_csv(SALIDA / "predicciones_TE.csv", index=False)
 
-    datos_hash = hashlib.sha256(pd.util.hash_pandas_object(df[["open_time", "close"]]).values.tobytes()).hexdigest()
-    contrato = {"version": VERSION, "simbolo": config.SIMBOLO, "frecuencia": "1d", "fuente": "MEXC /api/v3/klines",
-                "objetivo": "close[t+1]/close[t] - 1", "variables": cols, "modelo": "LinearRegression (elegido con RMSE de VA)",
-                "regla": {"umbral": umbral, "filtro_sma20": filtro, "criterio": "rendimiento neto de VA con costo 0.10%"},
-                "particiones": json.loads(particiones.to_json(orient="records", date_format="iso")),
-                "rmse_va": va_rmse.to_dict(), "te": {"metricas": m_te, "simulacion": resultados_te},
-                "datos_sha256": datos_hash, "entrenado_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "entorno": {"python": sys.version.split()[0], "sklearn": sklearn.__version__, "pandas": pd.__version__,
-                            "plataforma": platform.platform()}, "segundos": round(time.time() - t0, 1),
+    contrato = {"version": VERSION, "simbolo": config.SIMBOLO, "frecuencia": "5Min", "fuente": "Alpaca crypto v1beta3 /bars",
+                "objetivo": "close[t+1]/close[t] - 1 (vela siguiente de 5 min, solo si es contigua)", "variables": cols,
+                "modelo": f"{elegido} (elegido con la precisión direccional de VA)",
+                "regla": {"umbral": umbral, "base": base, "filtro_sma20": False, "criterio": "aciertos de VA; empate: rendimiento neto"},
+                "particiones": json.loads(particiones.to_json(orient="records", date_format="iso")), "velas_descartadas_por_huecos": descartadas,
+                "va_precision_direccional": va_dir.to_dict(), "te": te_m,
+                "datos_sha256": hashlib.sha256(pd.util.hash_pandas_object(df[["open_time", "close"]]).values.tobytes()).hexdigest(),
+                "entrenado_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "entorno": {"python": sys.version.split()[0], "sklearn": sklearn.__version__, "pandas": pd.__version__, "plataforma": platform.platform()},
+                "segundos": round(time.time() - t0, 1),
                 "sha256": {f: hashlib.sha256((carpeta / f).read_bytes()).hexdigest() for f in ("modelo.json", "escalador.json")}}
     (carpeta / "contrato.json").write_text(json.dumps(contrato, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
 
-    print(particiones.to_string(index=False))
-    print("\nRMSE VA:", va_rmse.round(6).to_dict(), "| cero:", round(exp[(exp.modelo == "cero") & (exp.conjunto == "VA")].RMSE.iloc[0], 6))
-    print(f"Elegido: {elegido} | regla: umbral={umbral} filtro_sma20={filtro} | VA neto {regla.VA_rendimiento_neto:+.2%}")
-    print("TE:", {k: round(v, 5) if isinstance(v, float) else v for k, v in m_te.items()})
-    for k, v in resultados_te.items():
-        print(f"TE {k}: estrategia {v['estrategia']['rendimiento_neto']:+.2%} (DD {v['estrategia']['max_drawdown']:.1%}, "
-              f"ops {v['estrategia']['operaciones']}) | comprar y mantener {v['comprar_y_mantener']['rendimiento_neto']:+.2%}")
-    print("Pronóstico futuro:", round(pf, 5), "comprar" if sf else "efectivo")
+    with pd.option_context("display.width", 200):
+        print(particiones.to_string(index=False))
+        print(exp.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+        print(reglas.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+    print(f"\nElegido: {elegido} | umbral {umbral} | velas descartadas por huecos: {descartadas}")
+    print("TE:", json.dumps(te_m, indent=1, default=str))
 
 
 if __name__ == "__main__":
