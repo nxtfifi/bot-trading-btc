@@ -3,48 +3,65 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 interface Decision {
   fecha_vela: string
+  cierre: number
   pronostico: number
+  distancia_sma20: number
+  volatilidad20: number
   senal: string
   accion_llm: string | null
   justificacion: string | null
+  latencia_llm: number | null
+  accion_propuesta: string
   accion_final: string
+  estado_riesgo: string
   motivo_riesgo: string
+  modelo_version: string
 }
 interface Punto { fecha_vela: string; efectivo: number; btc: number; precio: number; total: number }
+interface Registro { etapa?: string; tipo?: string; mensaje?: string; detalle?: string; creado_utc: string }
 interface Estado {
   version: string
   simbolo: string
   modelo: string
-  cartera: { efectivo: number; btc: number; modo: string }
+  regla: { umbral: number; filtro_sma20: boolean }
+  cartera: { efectivo: number; btc: number; modo: string; motivo_modo?: string }
+  limites: Record<string, number>
+  costo: number
+  deslizamiento: number
   ultima_decision: Decision | null
   patrimonio: Punto[]
-  errores: { etapa: string; mensaje: string; creado_utc?: string }[]
+  errores: Registro[]
+  eventos: Registro[]
 }
 
 const estado = ref<Estado | null>(null)
 const error = ref('')
+const aviso = ref('')
 const ocupado = ref(false)
 let timer: number | undefined
 
 async function cargar() {
   try {
     const r = await fetch('/api/estado')
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    if (!r.ok) throw new Error(r.status === 401 ? 'clave rechazada (401)' : `HTTP ${r.status}`)
     estado.value = await r.json()
     error.value = ''
   } catch (e) {
-    error.value = `No se pudo leer el estado del backend (${(e as Error).message})`
+    error.value = `No se pudo leer el estado del backend: ${(e as Error).message}`
   }
 }
 
-async function enviar(ruta: string) {
+async function enviar(ruta: string, etiqueta: string) {
   ocupado.value = true
+  aviso.value = ''
   try {
     const r = await fetch(`/api${ruta}`, { method: 'POST' })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const cuerpo = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(cuerpo.detail ?? `HTTP ${r.status}`)
+    aviso.value = `${etiqueta}: ${cuerpo.resultado ?? cuerpo.modo ?? 'ok'}${cuerpo.mensaje ? ' — ' + cuerpo.mensaje : ''}`
     await cargar()
   } catch (e) {
-    error.value = `Falló ${ruta}: ${(e as Error).message}`
+    error.value = `${etiqueta} falló: ${(e as Error).message}`
   } finally {
     ocupado.value = false
   }
@@ -53,6 +70,7 @@ async function enviar(ruta: string) {
 const ultimo = computed(() => estado.value?.patrimonio.at(-1))
 const total = computed(() => ultimo.value?.total ?? estado.value?.cartera.efectivo ?? 0)
 const usd = (n: number) => n.toLocaleString('es-MX', { style: 'currency', currency: 'USD' })
+const pct = (n: number, d = 2) => `${(n * 100).toFixed(d)} %`
 
 onMounted(() => {
   cargar()
@@ -64,17 +82,23 @@ onUnmounted(() => clearInterval(timer))
 <template>
   <main>
     <header>
-      <h1>Bot BTC/USDT <small>v{{ estado?.version ?? '—' }} · paper trading</small></h1>
-      <span class="modo" :data-modo="estado?.cartera.modo">{{ estado?.cartera.modo ?? '...' }}</span>
+      <div>
+        <h1>Agente {{ estado?.simbolo ?? 'BTCUSDT' }} <small>v{{ estado?.version ?? '—' }} · paper trading · datos MEXC</small></h1>
+        <p class="sub" v-if="estado">Modelo {{ estado.modelo }} · umbral {{ pct(estado.regla.umbral, 2) }}{{ estado.regla.filtro_sma20 ? ' + filtro SMA20' : '' }} · costo {{ pct(estado.costo) }} · deslizamiento {{ pct(estado.deslizamiento) }}</p>
+      </div>
+      <span class="modo" :data-modo="estado?.cartera.modo" :title="estado?.cartera.motivo_modo">{{ estado?.cartera.modo ?? '...' }}</span>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="aviso" class="aviso">{{ aviso }}</p>
+    <p v-if="estado?.cartera.motivo_modo && estado.cartera.modo !== 'activo'" class="aviso">Motivo: {{ estado.cartera.motivo_modo }}</p>
 
     <section class="controles">
-      <button :disabled="ocupado" @click="enviar('/control/iniciar')">Iniciar</button>
-      <button :disabled="ocupado" @click="enviar('/control/pausar')">Pausar</button>
-      <button :disabled="ocupado" @click="enviar('/control/detener')">Detener</button>
-      <button :disabled="ocupado" @click="enviar('/ciclo')">Correr ciclo ahora</button>
+      <button :disabled="ocupado" @click="enviar('/control/iniciar', 'Iniciar')">Iniciar</button>
+      <button :disabled="ocupado" @click="enviar('/control/pausar', 'Pausar')">Pausar</button>
+      <button :disabled="ocupado" @click="enviar('/control/detener', 'Detener')">Detener</button>
+      <button :disabled="ocupado" @click="enviar('/ciclo', 'Ciclo')">Correr ciclo ahora</button>
+      <button :disabled="ocupado || !estado?.cartera.btc" class="peligro" @click="enviar('/posicion/liquidar', 'Liquidar')">Liquidar posición</button>
     </section>
 
     <section v-if="estado" class="tarjetas">
@@ -84,46 +108,71 @@ onUnmounted(() => clearInterval(timer))
       <div><h2>Último cierre</h2><p>{{ ultimo ? usd(ultimo.precio) : '—' }}</p></div>
     </section>
 
-    <section v-if="estado?.ultima_decision" class="decision">
-      <h2>Última decisión · vela {{ estado.ultima_decision.fecha_vela }}</h2>
+    <section v-if="estado?.ultima_decision" class="bloque">
+      <h2>Última decisión · vela del {{ estado.ultima_decision.fecha_vela }} (UTC, cerrada)</h2>
       <dl>
-        <dt>Modelo</dt><dd>{{ estado.modelo }}</dd>
-        <dt>Pronóstico</dt><dd>{{ (estado.ultima_decision.pronostico * 100).toFixed(3) }} %</dd>
+        <dt>Pronóstico t+1</dt><dd>{{ pct(estado.ultima_decision.pronostico, 3) }}</dd>
+        <dt>Distancia SMA20</dt><dd>{{ pct(estado.ultima_decision.distancia_sma20) }}</dd>
+        <dt>Volatilidad 20d</dt><dd>{{ pct(estado.ultima_decision.volatilidad20) }}</dd>
         <dt>Señal del modelo</dt><dd>{{ estado.ultima_decision.senal }}</dd>
-        <dt>Propuesta LLM</dt><dd>{{ estado.ultima_decision.accion_llm ?? 'sin LLM' }}</dd>
-        <dt>Justificación</dt><dd>{{ estado.ultima_decision.justificacion }}</dd>
+        <dt>Propuesta LLM</dt><dd>{{ estado.ultima_decision.accion_llm ?? 'sin LLM' }}<span v-if="estado.ultima_decision.latencia_llm"> ({{ estado.ultima_decision.latencia_llm }} s)</span></dd>
+        <dt>Motivo</dt><dd>{{ estado.ultima_decision.justificacion }}</dd>
+        <dt>Riesgo</dt><dd :class="estado.ultima_decision.estado_riesgo">{{ estado.ultima_decision.estado_riesgo }} — {{ estado.ultima_decision.motivo_riesgo }}</dd>
         <dt>Acción final</dt><dd><strong>{{ estado.ultima_decision.accion_final }}</strong></dd>
-        <dt>Riesgo</dt><dd>{{ estado.ultima_decision.motivo_riesgo }}</dd>
       </dl>
     </section>
     <p v-else-if="estado">Aún no hay decisiones. Inicia el bot y corre un ciclo.</p>
 
-    <section v-if="estado?.errores.length" class="errores">
-      <h2>Errores recientes</h2>
-      <ul><li v-for="(e, i) in estado.errores" :key="i"><b>{{ e.etapa }}</b>: {{ e.mensaje }}</li></ul>
+    <section v-if="estado" class="bloque">
+      <h2>Límites de riesgo (solo el servidor los cambia)</h2>
+      <dl>
+        <dt>Exposición máxima</dt><dd>{{ pct(estado.limites.EXPOSICION_MAX, 0) }} del patrimonio</dd>
+        <dt>Pérdida diaria máxima</dt><dd>{{ pct(estado.limites.PERDIDA_DIARIA_MAX, 1) }}</dd>
+        <dt>Antigüedad máxima del dato</dt><dd>{{ estado.limites.ANTIGUEDAD_MAX_HORAS }} h</dd>
+      </dl>
+    </section>
+
+    <section v-if="estado?.errores.length || estado?.eventos.length" class="bloque registros">
+      <div>
+        <h2>Errores recientes</h2>
+        <ul><li v-for="(e, i) in estado?.errores" :key="i"><b>{{ e.etapa }}</b> {{ e.creado_utc }}: {{ e.mensaje }}</li></ul>
+      </div>
+      <div>
+        <h2>Eventos</h2>
+        <ul><li v-for="(e, i) in estado?.eventos" :key="i"><b>{{ e.tipo }}</b> {{ e.creado_utc }}: {{ e.detalle }}</li></ul>
+      </div>
     </section>
   </main>
 </template>
 
 <style scoped>
-main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+main { max-width: 920px; margin: 0 auto; padding: 24px 16px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 h1 { font-size: 1.4rem; margin: 0; }
-h1 small { font-weight: 400; color: #888; font-size: .9rem; }
-h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: #888; margin: 0 0 6px; }
-.modo { padding: 4px 10px; border-radius: 999px; background: #444; color: #fff; font-size: .85rem; }
+h1 small { font-weight: 400; color: #888; font-size: .85rem; }
+.sub { margin: 4px 0 0; color: #888; font-size: .85rem; }
+h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: #888; margin: 0 0 8px; }
+.modo { padding: 4px 10px; border-radius: 999px; background: #555; color: #fff; font-size: .85rem; white-space: nowrap; }
 .modo[data-modo='activo'] { background: #1baf7a; }
 .modo[data-modo='pausado'] { background: #eb6834; }
 .controles { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0; }
 button { padding: 8px 14px; border-radius: 8px; border: 1px solid #2a78d6; background: transparent; color: inherit; cursor: pointer; }
 button:hover:not(:disabled) { background: #2a78d6; color: #fff; }
-button:disabled { opacity: .5; cursor: wait; }
+button.peligro { border-color: #eb6834; }
+button.peligro:hover:not(:disabled) { background: #eb6834; }
+button:disabled { opacity: .5; cursor: not-allowed; }
 .tarjetas { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-.tarjetas div, .decision, .errores { border: 1px solid #8884; border-radius: 10px; padding: 14px; }
+.tarjetas div, .bloque { border: 1px solid #8884; border-radius: 10px; padding: 14px; }
 .tarjetas p { font-size: 1.3rem; margin: 0; font-variant-numeric: tabular-nums; }
-.decision, .errores { margin-top: 16px; }
+.bloque { margin-top: 16px; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 dt { color: #888; }
-dd { margin: 0; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.rechazada { color: #eb6834; }
+.aprobada { color: #1baf7a; }
+.registros { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+ul { margin: 0; padding-left: 18px; font-size: .85rem; }
+li { margin-bottom: 4px; overflow-wrap: anywhere; }
 .error { color: #eb6834; }
+.aviso { color: #2a78d6; }
 </style>
