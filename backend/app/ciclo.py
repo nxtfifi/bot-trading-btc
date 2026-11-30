@@ -42,6 +42,8 @@ def evaluar_riesgo(accion, cartera, precio, total_inicio_dia, limites, reglas):
         return "mantener", "rechazada", f"bot {cartera['modo']}: nuevas órdenes bloqueadas"
     if accion == "mantener":
         return "mantener", "aprobada", "sin cambio de posición"
+    if accion == "comprar" and cartera["btc"] > 0:
+        return "mantener", "aprobada", "ya hay posición abierta: se mantiene (posición objetivo 100 % o 0 %)"
     if accion == "comprar":
         disponible = min(cartera["efectivo"], limites["EXPOSICION_MAX"] * total - cartera["btc"] * precio)
         if disponible < reglas["minimo_cotizado"]:

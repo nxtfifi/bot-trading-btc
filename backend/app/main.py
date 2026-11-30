@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import hmac
 from contextlib import asynccontextmanager
 
@@ -93,7 +93,7 @@ def estado():
                 "tipo_modelo": ESTADO["modelo"].tipo, "regla": ESTADO["modelo"].contrato["regla"], "cartera": db.leer_estado(con),
                 "limites": db.leer_limites(con), "costo": config.COSTO, "reglas_par": ESTADO["reglas"], "alpaca_paper": alpaca.hay_llaves(),
                 "aciertos": resumen_aciertos(con), "ultima_decision": ultima[0] if ultima else None,
-                "decisiones": q("SELECT fecha_vela, senal, accion_propuesta, accion_final, estado_riesgo, posicion_final, rendimiento_siguiente, acierto "
+                "decisiones": q("SELECT fecha_vela, senal, accion_llm, accion_propuesta, accion_final, estado_riesgo, posicion_final, rendimiento_siguiente, acierto "
                                 "FROM decisiones ORDER BY id DESC LIMIT 12"),
                 "ordenes": q("SELECT * FROM ordenes ORDER BY id DESC LIMIT 10"),
                 "patrimonio": q("SELECT * FROM patrimonio ORDER BY fecha_vela DESC LIMIT 300")[::-1],
