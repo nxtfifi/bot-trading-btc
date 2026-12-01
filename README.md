@@ -29,7 +29,9 @@ Qué muestra, de arriba hacia abajo:
 - marcador de aciertos, patrimonio, efectivo, posición y último precio;
 - plan de la operación abierta (entrada, tamaño, stop loss y take profit);
 - la última decisión completa: probabilidad del modelo, indicadores, señal, propuesta y justificación del LLM, resultado del riesgo y acción final;
-- las últimas decisiones con su motivo de salida y si acertaron;
+- las últimas decisiones con su motivo de salida y si acertaron:
+  - en **Final**, verde = el riesgo aprobó la propuesta y naranja = la rechazó, por ejemplo cuando el LLM quiere vender sin tener BTC;
+  - **Posición** es cómo quedó el bot después de decidir: `comprado` (tiene BTC) o `efectivo` (solo dólares);
 - los límites de riesgo, errores y eventos.
 
 **API del backend (FastAPI)**. Todas las rutas salvo `/salud` exigen `X-API-Key`, y no existe ninguna ruta de órdenes reales:
