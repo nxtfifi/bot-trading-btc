@@ -45,7 +45,7 @@ Qué muestra, de arriba hacia abajo:
 Cada caja es un proceso o servicio separado. Las flechas punteadas cruzan a Internet; el resto corre en la máquina local.
 
 ```mermaid
-flowchart LR
+flowchart TB
     U(["Usuario<br/>navegador"])
 
     subgraph FE["Frontend · Vue 3 + Vite + TypeScript · localhost:5173"]
