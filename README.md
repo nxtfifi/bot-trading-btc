@@ -38,17 +38,137 @@ Qué muestra, de arriba hacia abajo:
 
 ![Documentación de la API](docs/img/api-docs.png)
 
-## Tecnologías en uso
+## Arquitectura
 
-| Capa | Tecnología | Uso |
-|---|---|---|
-| Backend | Python 3.11, FastAPI, Uvicorn | API autenticada y ciclo programado cada 20 s (actúa solo al cerrar una vela nueva) |
-| Datos y broker | Alpaca: datos cripto v1beta3 (públicos) y API de *paper trading* (`paper-api.alpaca.markets`) | Velas de 5 min, cotización compra/venta, reglas del par y órdenes en paper |
-| Modelo | pandas, NumPy, scikit-learn | Regresión logística con 20 rezagos: probabilidad de que la siguiente vela suba |
-| IA | Ollama 0.40 + `llama3.2:3b` (Q4_K_M) en GPU local RTX 3050 | Propone comprar / mantener / vender con justificación en JSON |
-| Persistencia | SQLite | Velas procesadas, decisiones con su acierto, órdenes, patrimonio, errores y eventos |
-| UI | Vue 3, Vite, TypeScript | Panel con marcador de aciertos, última decisión, tabla de decisiones y controles |
-| Pruebas | pytest, httpx | 22 pruebas: los nueve errores del protocolo, stop loss / take profit y controles extra |
+### Componentes
+
+Cada caja es un proceso o servicio separado. Las flechas punteadas cruzan a Internet; el resto corre en la máquina local.
+
+```mermaid
+flowchart LR
+    U(["Usuario<br/>navegador"])
+
+    subgraph FE["Frontend · Vue 3 + Vite + TypeScript · localhost:5173"]
+        UI["App.vue<br/>panel y controles"]
+        PX["Proxy de Vite<br/>agrega X-API-Key<br/>del lado del servidor"]
+    end
+
+    subgraph BE["Backend · FastAPI + Uvicorn · 127.0.0.1:8000"]
+        API["main.py<br/>endpoints con X-API-Key"]
+        LOOP["Bucle cada 20 s<br/>solo actúa con vela nueva"]
+        CIC["ciclo.py<br/>datos → modelo → SL/TP → LLM<br/>→ riesgo → paper → registro"]
+        MOD["modelo.py<br/>regresión logística<br/>artefactos JSON con SHA-256"]
+        RSK["Reglas de riesgo<br/>deterministas"]
+        ALP["alpaca.py<br/>solo URLs de datos<br/>y de paper"]
+        LLM["llm.py<br/>valida el JSON<br/>reintentos y pausa"]
+        DB[("SQLite<br/>bot.db")]
+        ENV[/"backend/.env<br/>llaves (gitignored)"/]
+    end
+
+    OLL["Ollama 0.40.19<br/>llama3.2:3b<br/>GPU RTX 3050 local"]
+    AD["Alpaca Market Data<br/>v1beta3 cripto"]
+    AP["Alpaca Paper Trading<br/>API v2"]
+    AR["Alpaca real<br/>api.alpaca.markets"]
+
+    U --> UI --> PX -->|"HTTP + X-API-Key"| API
+    API --> CIC
+    LOOP --> CIC
+    CIC --> MOD
+    CIC --> RSK
+    CIC --> LLM
+    CIC --> ALP
+    CIC --> DB
+    API --> DB
+    ENV -.->|"lee llaves"| ALP
+    LLM -->|"127.0.0.1:11434<br/>sin llaves ni herramientas"| OLL
+    ALP -.->|"velas y cotización"| AD
+    ALP -.->|"órdenes paper"| AP
+    ALP -.-x|"bloqueado"| AR
+```
+
+### Ciclo de una decisión
+
+Las salidas por stop loss y take profit, y las reglas de riesgo, quedan **fuera** del alcance del LLM: el LLM solo propone.
+
+```mermaid
+flowchart TD
+    A["Cierra una vela de 5 min"] --> B{"¿Datos válidos<br/>y frescos?"}
+    B -- no --> P["Pausa + registro<br/>de error"]
+    B -- sí --> C["Califica el acierto<br/>de la decisión anterior"]
+    C --> M{"¿Meta de aciertos<br/>alcanzada?"}
+    M -- sí --> D["Detenido<br/>sin liquidar"]
+    M -- no --> E["Modelo: P(sube)<br/>y señal"]
+    E --> F{"¿Hay posición y el bid<br/>tocó el stop loss o el take profit?"}
+    F -- sí --> V["Propuesta = vender<br/>sin consultar al LLM"]
+    F -- no --> G["LLM local propone<br/>comprar / mantener / vender<br/>+ justificación"]
+    G --> H{"¿JSON válido?"}
+    H -- no --> P
+    H -- sí --> R
+    V --> R{"Reglas de riesgo<br/>modo · saldo · exposición<br/>pérdida diaria · sin cortos"}
+    R -- rechazada --> K["Mantener"]
+    R -- aprobada --> O["Orden en Alpaca paper<br/>+ simulador local<br/>plan: tamaño, SL, TP"]
+    O --> S[("SQLite: decisión, orden,<br/>patrimonio, vela procesada")]
+    K --> S
+```
+
+### Estructura del repositorio
+
+```
+bot-trading-btc/
+├── backend/
+│   ├── app/
+│   │   ├── main.py        # FastAPI: endpoints, autenticación, bucle y meta de aciertos
+│   │   ├── ciclo.py       # ciclo de decisión, riesgo, stop loss / take profit, motor paper
+│   │   ├── alpaca.py      # datos de Alpaca y órdenes paper (bloquea URLs reales)
+│   │   ├── llm.py         # cliente de Ollama y validación del JSON
+│   │   ├── modelo.py      # variables, carga del modelo y verificación SHA-256
+│   │   ├── db.py          # esquema y acceso a SQLite
+│   │   └── config.py      # parámetros y límites (leídos de .env)
+│   ├── modelos/logistica-5min-v1/   # modelo.json, escalador.json, contrato.json
+│   ├── resultados/        # particiones, experimentos, predicciones de TE y replay
+│   ├── tests/             # 22 pruebas (pytest)
+│   ├── entrenar.py        # entrenamiento y selección con TR/VA/TE
+│   ├── replay.py          # backtest con el mismo ciclo del bot
+│   └── .env.example       # plantilla sin llaves
+├── frontend/
+│   ├── src/App.vue        # panel
+│   └── vite.config.ts     # proxy que agrega la clave del lado del servidor
+├── docs/img/              # capturas del README
+└── iniciar_bot.ps1        # arranca el backend en segundo plano
+```
+
+## Tecnologías y versiones
+
+Versiones exactas con las que se desarrolló, probó y corrió el bot en vivo.
+
+| Capa | Tecnología | Versión | Uso |
+|---|---|---|---|
+| Lenguaje backend | Python | 3.11.9 | Todo el backend, el entrenamiento y el replay |
+| API | FastAPI | 0.141.1 | Endpoints autenticados con `X-API-Key` |
+| Servidor | Uvicorn | 0.34.3 | Servidor ASGI; ciclo cada 20 s (actúa solo al cerrar una vela nueva) |
+| Validación | Pydantic | 2.13.4 | Esquema de `PUT /config` con rangos |
+| Configuración | python-dotenv | 1.2.2 | Lee `backend/.env` (llaves y límites) |
+| Datos | pandas | 3.0.1 | Velas, variables y métricas |
+| Datos | NumPy | 2.4.1 | Cálculo numérico |
+| Modelo | scikit-learn | 1.8.0 | Regresión logística y escalador (entrenamiento) |
+| Persistencia | SQLite | 3.45.1 | Decisiones, órdenes, patrimonio, errores y eventos |
+| Datos de mercado | Alpaca Market Data API | v1beta3 (cripto) | Velas de 5 min y cotización compra/venta de BTC/USD |
+| Broker | Alpaca Trading API (paper) | v2 | Órdenes de mercado, posición y cuenta en `paper-api.alpaca.markets` |
+| IA local | Ollama | 0.40.19 | Servidor de LLM en `127.0.0.1:11434` |
+| Modelo de lenguaje | Llama 3.2 3B (`llama3.2:3b`) | Q4_K_M, 2.0 GB | Propone la acción con justificación en JSON |
+| GPU | NVIDIA GeForce RTX 3050 Laptop 6 GB | driver 610.74 | Inferencia local del LLM (~1.3 s por decisión) |
+| Lenguaje frontend | TypeScript | 6.0.3 | Tipos del panel |
+| UI | Vue | 3.5.45 | Panel con aciertos, decisiones y controles |
+| Build | Vite | 8.3.8 | Servidor de desarrollo y proxy con la clave |
+| Build | @vitejs/plugin-vue | 6.0.11 | Soporte de Vue en Vite |
+| Tipos | vue-tsc | 3.3.14 | Revisión de tipos en `npm run build` |
+| Entorno JS | Node.js / npm | 25.2.1 / 11.6.2 | Instalar y correr el frontend |
+| Pruebas | pytest | 9.2.0 | 22 pruebas: los nueve errores del protocolo, stop loss / take profit y controles extra |
+| Pruebas | httpx | 0.28.1 | Cliente de pruebas de FastAPI |
+| Control de versiones | Git | 2.51.0 | Historial por versión (ver abajo) |
+| Sistema operativo | Windows 11 | — | Máquina donde corre el bot |
+
+Las versiones de Python están fijadas en `backend/requirements.txt` y las del frontend en `frontend/package-lock.json`.
 
 ## Qué cuenta como acierto
 
@@ -304,6 +424,8 @@ Pruebas extra:
 | 0.2.0 | `fix: concilia la posición con Alpaca…` | La comisión que Alpaca cobra en BTC se toma de la posición real | Alpaca API |
 | 0.2.0 | `feat: paro automático al llegar a la meta de aciertos (10 intentos, 20 %)` | Corrida en vivo detenida sola con 3 de 10 aciertos | FastAPI, SQLite |
 | 0.3.0 | `feat: stop loss, take profit y backtest con comisión real de Alpaca` | Plan por operación (tamaño, SL, TP) antes de entrar, salidas con prioridad sobre el LLM, replay con 0.25 % de comisión, *drawdown* y consistencia diaria, 22 pruebas, capturas en el README | Python, SQLite, Vue 3, pytest |
+| 0.3.0 | `docs: captura del panel con el motivo de salida y leyenda de colores` | Captura actualizada | Playwright |
+| 0.3.0 | `docs: diagramas de arquitectura y versiones exactas de las tecnologías` | Diagrama de componentes, ciclo de decisión y estructura del repo; tabla de versiones; `requirements.txt` con versiones fijas | Mermaid, Markdown |
 
 ## Límites conocidos
 
