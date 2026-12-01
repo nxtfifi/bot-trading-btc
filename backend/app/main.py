@@ -23,10 +23,26 @@ def broker():
     return lambda lado, cantidad, id_cliente: alpaca.enviar_orden(config.SIMBOLO, lado, cantidad, id_cliente)
 
 
+def revisar_meta(con):
+    """True (y deja el bot detenido, sin liquidar) si ya hay META_INTENTOS decisiones calificadas con tasa >= META_TASA."""
+    if config.META_INTENTOS <= 0:
+        return False
+    r = resumen_aciertos(con)
+    if r["calificadas"] >= config.META_INTENTOS and r["tasa"] is not None and r["tasa"] >= config.META_TASA:
+        cartera = db.leer_estado(con)
+        cartera["modo"] = "detenido"
+        cartera["motivo_modo"] = f"meta alcanzada: {r['aciertos']} aciertos de {r['calificadas']} ({r['tasa']:.0%})"
+        db.guardar_estado(con, cartera)
+        con.commit()
+        db.registrar_evento(con, "meta", f"{cartera['motivo_modo']}; detenido sin liquidar (btc={cartera['btc']})")
+        return True
+    return False
+
+
 def correr():
     con = db.conectar()
     try:
-        return ciclo.correr_ciclo(con, ESTADO["modelo"], ESTADO["reglas"], broker=broker())
+        return ciclo.correr_ciclo(con, ESTADO["modelo"], ESTADO["reglas"], broker=broker(), meta=revisar_meta)
     finally:
         con.close()
 

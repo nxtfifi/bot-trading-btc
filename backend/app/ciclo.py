@@ -109,7 +109,7 @@ def ejecutar_paper(con, accion, cartera, fecha, precio_ref, cotizacion, limites,
     return True
 
 
-def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, usar_llm=True, broker=None):
+def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, usar_llm=True, broker=None, meta=None):
     """Un ciclo: velas cerradas → variables → modelo → LLM → riesgo → Paper → registro.
     velas, ahora y cotizacion solo se inyectan en el replay histórico y en las pruebas."""
     cartera = db.leer_estado(con)
@@ -122,6 +122,8 @@ def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, u
         return pausar(con, cartera, "datos", exc)
     calificar_aciertos(con, velas)
     con.commit()
+    if meta and meta(con):
+        return {"resultado": "detenido", "mensaje": db.leer_estado(con)["motivo_modo"]}
     ultima = velas.iloc[-1]
     fecha = ultima.fecha.strftime("%Y-%m-%dT%H:%M")
     if con.execute("SELECT 1 FROM velas_procesadas WHERE fecha_vela=?", (fecha,)).fetchone():

@@ -31,5 +31,9 @@ PERDIDA_DIARIA_MAX = _num("PERDIDA_DIARIA_MAX", 0.05)
 ANTIGUEDAD_MAX_HORAS = _num("ANTIGUEDAD_MAX_HORAS", 0.25)
 INTERVALO_SEGUNDOS = int(_num("INTERVALO_SEGUNDOS", 20))
 REINTENTOS = int(_num("REINTENTOS", 3))
+# Paro automático para la demostración: al tener META_INTENTOS decisiones calificadas, se detiene si la tasa de aciertos
+# es >= META_TASA; si no, sigue hasta alcanzarla. META_INTENTOS=0 lo desactiva. Detener no liquida la posición.
+META_INTENTOS = int(_num("META_INTENTOS", 10))
+META_TASA = _num("META_TASA", 0.20)
 
 LIMITES_EDITABLES = {"EXPOSICION_MAX": (0.0, 1.0), "PERDIDA_DIARIA_MAX": (0.0, 0.5), "ANTIGUEDAD_MAX_HORAS": (0.1, 96.0)}
