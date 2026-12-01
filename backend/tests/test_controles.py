@@ -224,6 +224,41 @@ def test_datos_con_duplicados_vacio_y_vela_abierta():
         alpaca.validar_velas(v, AHORA - timedelta(minutes=3))
 
 
+def test_plan_de_la_operacion_se_fija_al_entrar(entorno, monkeypatch):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
+    correr(con, modelo)
+    plan, lim = db.leer_estado(con)["plan"], db.leer_limites(con)
+    d = dict(con.execute("SELECT * FROM decisiones").fetchone())
+    assert plan["entrada"] == COT["venta"] and plan["tamano_usd"] > 0
+    assert plan["stop_loss"] == round(COT["venta"] * (1 - lim["STOP_LOSS"]), 2) and plan["take_profit"] == round(COT["venta"] * (1 + lim["TAKE_PROFIT"]), 2)
+    assert d["stop_loss"] == plan["stop_loss"] and d["take_profit"] == plan["take_profit"] and d["tamano_usd"] == plan["tamano_usd"]
+
+
+@pytest.mark.parametrize("factor, salida", [(0.99, "stop_loss"), (1.02, "take_profit")])
+def test_stop_loss_y_take_profit_tienen_prioridad_sobre_el_llm(entorno, monkeypatch, factor, salida):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
+    v = velas_sinteticas()
+    correr(con, modelo, velas=v.iloc[:-1], ahora=AHORA - timedelta(minutes=5))
+    llamadas = []
+    monkeypatch.setattr(llm, "proponer", lambda datos: llamadas.append(1) or llm_ok("mantener")(datos))
+    cot = {k: p * factor for k, p in COT.items()}
+    r = ciclo.correr_ciclo(con, modelo, REGLAS, velas=v, ahora=AHORA, cotizacion=cot)
+    assert r["accion_final"] == "vender" and r["salida"] == salida and llamadas == []
+    assert db.leer_estado(con)["btc"] == 0 and "plan" not in db.leer_estado(con)
+
+
+def test_sin_tocar_stop_ni_objetivo_decide_el_llm(entorno, monkeypatch):
+    con, modelo = entorno
+    monkeypatch.setattr(llm, "proponer", llm_ok("comprar"))
+    v = velas_sinteticas()
+    correr(con, modelo, velas=v.iloc[:-1], ahora=AHORA - timedelta(minutes=5))
+    monkeypatch.setattr(llm, "proponer", llm_ok("mantener"))
+    r = correr(con, modelo, velas=v)
+    assert r["accion_final"] == "mantener" and r["salida"] is None and db.leer_estado(con)["btc"] > 0
+
+
 def test_url_distinta_a_paper_bloqueada():
     with pytest.raises(alpaca.OrdenRechazada, match="no permitida"):
         alpaca._pedir("https://api.alpaca.markets/v2/orders", "POST", {})

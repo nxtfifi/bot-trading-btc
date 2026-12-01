@@ -2,7 +2,8 @@
 
 Sus resultados se guardan aparte (resultados/replay/) y nunca se mezclan con la operación en vivo.
 Cada vela usa solo la historia cerrada hasta ese momento y se ejecuta a la apertura de la vela siguiente,
-comprando al precio de venta y vendiendo al de compra (diferencial supuesto: 0.04 %).
+comprando al precio de venta y vendiendo al de compra (diferencial supuesto: 0.04 %) y pagando la comisión
+de Alpaca (0.25 % por lado, config.COSTO). Aplica el mismo stop loss / take profit que el bot en vivo.
 
 Uso: python replay.py --desde 2026-11-12T20:15 --hasta 2026-11-30T17:50 [--sin-llm]
 """
@@ -68,11 +69,16 @@ def metricas(con, nombre, pausas, ultimo):
         ganancias.append(cartera["btc"] * ultimo * (1 - MEDIO_DIFERENCIAL) - entrada)
     dec.to_csv(SALIDA / f"{nombre}_decisiones.csv", index=False)
     cal = dec.dropna(subset=["acierto"])
+    cierres_dia = pat.assign(dia=pat.fecha_vela.str[:10]).groupby("dia").total.last().reset_index(drop=True)
+    diario = pd.concat([pd.Series([config.CAPITAL_INICIAL]), cierres_dia], ignore_index=True).pct_change().dropna()
+    salidas = dec.salida.value_counts().to_dict()
     return {"estrategia": nombre, "inicio": dec.fecha_vela.iloc[0], "fin": dec.fecha_vela.iloc[-1], "ciclos": len(dec),
             "aciertos": float(cal.acierto.mean()), "calificadas": len(cal), "aciertos_del_modelo": float(cal.acierto_modelo.mean()),
             "rendimiento_neto": final / config.CAPITAL_INICIAL - 1, "max_drawdown": float((serie / serie.cummax() - 1).min()),
             "operaciones": len(ords) + (1 if cartera["btc"] > 0 else 0), "win_rate": float(np.mean([g > 0 for g in ganancias])) if ganancias else None,
             "acciones_rechazadas": int((dec.estado_riesgo == "rechazada").sum()), "pausas": pausas,
+            "costos_usd": float(ords.costo.sum()), "dias_positivos": float((diario > 0).mean()), "peor_dia": float(diario.min()),
+            "salidas_senal": salidas.get("senal", 0), "salidas_stop": salidas.get("stop_loss", 0), "salidas_take": salidas.get("take_profit", 0),
             "latencia_llm_media_s": float(dec.latencia_llm.mean()) if dec.latencia_llm.notna().any() else None}
 
 
@@ -81,9 +87,9 @@ def referencias(velas, idx):
     r = (velas.close.shift(-1) / velas.close - 1).iloc[idx]
     contigua = (velas.open_time.shift(-1) - velas.open_time).iloc[idx] == alpaca.VELA_MS
     r = r[contigua & (r != 0)]
-    entrada = float(velas.open[idx[0] + 1]) * (1 + MEDIO_DIFERENCIAL)
+    entrada = float(velas.open[idx[0] + 1]) * (1 + MEDIO_DIFERENCIAL) * (1 + config.COSTO)
     serie = config.CAPITAL_INICIAL / entrada * velas.close.iloc[idx[0] + 1: idx[-1] + 2].reset_index(drop=True)
-    serie.iloc[-1] *= 1 - MEDIO_DIFERENCIAL
+    serie.iloc[-1] *= (1 - MEDIO_DIFERENCIAL) * (1 - config.COSTO)
     base = {"inicio": velas.fecha_vela[idx[0]], "fin": velas.fecha_vela[idx[-1]], "ciclos": len(idx), "calificadas": len(r)}
     return [{"estrategia": "siempre_en_efectivo", **base, "aciertos": float((r < 0).mean()), "rendimiento_neto": 0.0, "max_drawdown": 0.0, "operaciones": 0},
             {"estrategia": "comprar_y_mantener", **base, "aciertos": float((r > 0).mean()), "rendimiento_neto": serie.iloc[-1] / config.CAPITAL_INICIAL - 1,

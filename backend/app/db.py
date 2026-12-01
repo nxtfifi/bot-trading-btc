@@ -31,6 +31,11 @@ def conectar(ruta=None):
     con = sqlite3.connect(ruta, timeout=30)
     con.row_factory = sqlite3.Row
     con.executescript(ESQUEMA)
+    for columna in ("tamano_usd REAL", "stop_loss REAL", "take_profit REAL", "salida TEXT"):  # migración v0.3: plan de cada operación
+        try:
+            con.execute(f"ALTER TABLE decisiones ADD COLUMN {columna}")
+        except sqlite3.OperationalError:
+            pass
     return con
 
 

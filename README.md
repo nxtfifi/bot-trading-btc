@@ -1,4 +1,4 @@
-# Agente de trading BTC/USD — v0.2.0
+# Agente de trading BTC/USD — v0.3.0
 
 Agente financiero de **paper trading** sobre BTC/USD con **velas de 5 minutos de Alpaca**. En cada vela cerrada repite el mismo ciclo:
 
@@ -14,6 +14,27 @@ El bot nunca envía órdenes reales: el código se niega a usar cualquier URL de
 Autor: Felix García · Ciencia de Datos Aplicada a la Economía, IBERO León.
 
 > **Cambio de la v0.1 a la v0.2.** El profesor pidió usar Alpaca y evaluar por **aciertos de las acciones**, no por ganancia. Por eso se pasó de velas diarias de MEXC (una decisión al día) a velas de 5 minutos de Alpaca, que dan cientos de decisiones medibles. La v0.1.0 diaria sigue en el historial de commits.
+>
+> **v0.3.0** agrega **stop loss y take profit por operación**, fijados junto con el tamaño antes de entrar, y un backtest que cobra la **comisión real de Alpaca (0.25 % por lado)** además del diferencial.
+
+## Pantallas de la aplicación
+
+**Panel (Vue + Vite + TypeScript)** al terminar la corrida en vivo, detenido automáticamente al llegar a la meta de 10 intentos con al menos 20 % de aciertos:
+
+![Panel del agente](docs/img/panel.png)
+
+Qué muestra, de arriba hacia abajo:
+- versión, frecuencia, conexión con Alpaca paper y modo del bot (activo, pausado o detenido) con su motivo;
+- controles iniciar, pausar, detener, correr ciclo y liquidar;
+- marcador de aciertos, patrimonio, efectivo, posición y último precio;
+- plan de la operación abierta (entrada, tamaño, stop loss y take profit);
+- la última decisión completa: probabilidad del modelo, indicadores, señal, propuesta y justificación del LLM, resultado del riesgo y acción final;
+- las últimas decisiones con su motivo de salida y si acertaron;
+- los límites de riesgo, errores y eventos.
+
+**API del backend (FastAPI)**. Todas las rutas salvo `/salud` exigen `X-API-Key`, y no existe ninguna ruta de órdenes reales:
+
+![Documentación de la API](docs/img/api-docs.png)
 
 ## Tecnologías en uso
 
@@ -25,7 +46,7 @@ Autor: Felix García · Ciencia de Datos Aplicada a la Economía, IBERO León.
 | IA | Ollama 0.40 + `llama3.2:3b` (Q4_K_M) en GPU local RTX 3050 | Propone comprar / mantener / vender con justificación en JSON |
 | Persistencia | SQLite | Velas procesadas, decisiones con su acierto, órdenes, patrimonio, errores y eventos |
 | UI | Vue 3, Vite, TypeScript | Panel con marcador de aciertos, última decisión, tabla de decisiones y controles |
-| Pruebas | pytest, httpx | 17 pruebas: los nueve errores del protocolo y controles extra |
+| Pruebas | pytest, httpx | 22 pruebas: los nueve errores del protocolo, stop loss / take profit y controles extra |
 
 ## Qué cuenta como acierto
 
@@ -73,27 +94,63 @@ El panel también muestra los **aciertos del modelo**, que son la señal antes d
 
 1. **Datos.** Toma solo velas **cerradas** y valida que no estén vacías, duplicadas ni desordenadas, que los precios sean positivos, la frecuencia sea de 5 min y no se cuele una vela abierta. Si la ventana de 21 velas tiene un hueco, no opera en esa vela y espera la siguiente. Si el dato tiene más de 15 min, se pausa.
 2. **Variables y pronóstico.** Usa la misma función del entrenamiento y obtiene la probabilidad de subida del modelo congelado.
-3. **Propuesta del LLM.** Ollama recibe datos estructurados y debe responder JSON con `accion`, `simbolo`, `fecha_vela` y `justificacion`.
+3. **Stop loss / take profit.** Si hay posición abierta y el bid tocó el stop o el objetivo fijados al entrar, se vende sin consultar al LLM.
+4. **Propuesta del LLM.** Ollama recibe datos estructurados y debe responder JSON con `accion`, `simbolo`, `fecha_vela` y `justificacion`.
    - Se valida la acción contra la lista blanca y se exige que el símbolo y la fecha coincidan.
    - Hay reintentos limitados con espera creciente. Si sigue fallando, el bot se **pausa** sin operar.
-4. **Riesgo.** Aplica las reglas en este orden:
+5. **Riesgo.** Aplica las reglas en este orden:
    - bot no activo;
    - saldo insuficiente o exposición máxima;
    - pérdida diaria máxima (contra el patrimonio al inicio del día UTC);
    - venta sin posición (no hay cortos ni apalancamiento).
-5. **Paper.**
-   - El simulador propio compra al precio de venta (ask) y vende al de compra (bid) de la cotización en vivo, y respeta el mínimo de 0.0001 BTC.
+6. **Paper.**
+   - El simulador propio compra al precio de venta (ask) y vende al de compra (bid) de la cotización en vivo, cobra la comisión de 0.25 % y respeta el mínimo de 0.0001 BTC.
    - Si hay llaves, envía la misma orden de mercado a la cuenta de paper de Alpaca con un `client_order_id` por vela, para que un reintento no duplique la orden. Registra el precio real de llenado.
    - Las órdenes rechazadas, sean del simulador o de Alpaca, también quedan registradas.
-6. **Registro y calificación.** Guarda decisión, orden, patrimonio y vela procesada en una sola transacción. **Una vela nunca se procesa dos veces**, ni siquiera después de reiniciar el backend. En el ciclo siguiente se califica el acierto de la decisión anterior.
+7. **Registro y calificación.** Guarda decisión, orden, patrimonio y vela procesada en una sola transacción. **Una vela nunca se procesa dos veces**, ni siquiera después de reiniciar el backend. En el ciclo siguiente se califica el acierto de la decisión anterior.
 
-**Límites:**
-- Capital inicial: 50,000 USD.
-- Exposición máxima: 100 %.
-- Pérdida diaria máxima: 5 %.
-- Antigüedad máxima del dato: 15 min.
+## Reglas de operación
 
-Viven en la configuración del servidor. Solo se cambian con `PUT /config`, que pide la clave y tiene rangos permitidos. El LLM no tiene acceso a ellos. **Detener no liquida la posición**; para cerrarla está la acción aparte `POST /posicion/liquidar`.
+Las mismas reglas corren en vivo y en el backtest (`replay.py` llama a la misma función `correr_ciclo`).
+
+| Regla | Qué hace |
+|---|---|
+| **Entrada** | Comprar si el bot está en efectivo, el modelo da P(sube) > 50 %, el LLM propone `comprar` y el riesgo aprueba. Se compra al precio de venta (ask). |
+| **Tamaño** | Se fija **antes** de enviar la orden: todo el efectivo disponible hasta el límite de exposición (100 %), redondeado al paso del par y con el mínimo de Alpaca. La posición objetivo es 100 % o 0 %; una segunda compra con posición abierta se convierte en `mantener`. |
+| **Stop loss** | Al entrar se guarda `entrada × (1 − 0.6 %)`. |
+| **Take profit** | Al entrar se guarda `entrada × (1 + 1.2 %)`. |
+| **Salida por stop o objetivo** | En cada vela, **antes de consultar al LLM**, se compara el precio de venta (bid) contra el stop y el objetivo. Si se toca uno, se vende y ni el modelo ni el LLM pueden posponerlo. Queda registrado como `salida = stop_loss` o `take_profit`. |
+| **Salida por señal** | Si el modelo y el LLM proponen `vender`, se cierra la posición al bid (`salida = senal`). |
+| **Dirección** | **Solo largo** (ver abajo). |
+| **Invalidación (no se opera)** | Dato con más de 15 min de antigüedad, ventana de 21 velas con huecos, respuesta inválida del LLM, Ollama caído, error de Alpaca, pérdida diaria mayor al 5 % (bloquea compras), saldo insuficiente u orden menor al mínimo. Cada caso pausa o rechaza y deja registro. |
+
+El plan de cada operación (entrada, tamaño, stop y objetivo) queda guardado en la decisión (`tamano_usd`, `stop_loss`, `take_profit`), en el motivo de la orden y en el panel.
+
+**Limitación:** el stop y el objetivo se revisan al cierre de cada vela de 5 min, no dentro de la vela. Si el precio atraviesa el stop entre dos cierres, la venta sale al precio del cierre siguiente y no exactamente en el stop.
+
+### Por qué solo largo
+
+- **Alpaca no permite vender en corto cripto**; en paper tampoco. Un corto tendría que simularse fuera del broker y ya no sería consistente con la cuenta de paper.
+- **El modelo no tiene ventaja para la bajada.** En TE, "quedarse en efectivo cuando el modelo dice que baja" ya acierta 51.5 % sin operar. Un corto agregaría comisión y riesgo sin aciertos de más.
+- **El riesgo de un largo sin apalancamiento está acotado** al capital invertido. Un corto no tiene pérdida máxima.
+
+### Por qué estos límites
+
+Están calculados con la volatilidad real de BTC/USD a 5 min en los datos de entrenamiento (1-ago a 30-nov-2026):
+
+| Límite | Valor | Justificación |
+|---|---|---|
+| Stop loss | 0.6 % | Una vela de 5 min se mueve 0.13 % (desviación estándar). El 95 % de los movimientos de 30 min (6 velas) son menores a 0.6 %. Así el stop no salta por ruido normal y solo corta caídas fuera de lo común. Con 100 % de exposición, una operación perdedora cuesta ≈ 0.6 % + 0.54 % de costos ≈ 1.1 % del capital. |
+| Take profit | 1.2 % | Relación ganancia/riesgo de 2 a 1. Además, un viaje redondo cuesta 0.54 % (0.25 % de comisión por lado más 0.04 % de diferencial), así que el objetivo tiene que estar muy por encima de eso para valer la pena. |
+| Pérdida diaria | 5 % | Equivale a ~4 stops completos en un día, o a ~2.3 veces la volatilidad diaria de BTC (2.2 %). Si se llega ahí, algo está mal con el modelo ese día y se bloquean compras hasta el siguiente día UTC. |
+| Exposición | 100 % | La estrategia es binaria (todo en BTC o todo en efectivo), lo que hace que cada decisión se pueda calificar sin ambigüedad como acierto o error. El riesgo se controla con el stop y el límite diario, no con el tamaño. |
+| Antigüedad del dato | 15 min | Tres velas. Más que eso significa que Alpaca o la red fallaron, y decidir con datos viejos es decidir a ciegas. |
+
+**Otros parámetros:**
+- capital inicial: 50,000 USD;
+- comisión: 0.25 % por lado (taker de Alpaca cripto).
+
+Los límites viven en la configuración del servidor. Solo se cambian con `PUT /config`, que pide la clave y tiene rangos permitidos. El LLM no tiene acceso a ellos. **Detener no liquida la posición**; para cerrarla está la acción aparte `POST /posicion/liquidar`.
 
 ## Seguridad: no se le pasa ninguna API a la IA
 
@@ -106,23 +163,63 @@ Viven en la configuración del servidor. Solo se cambian con `PUT /config`, que 
 
 ### Replay histórico (`backend/replay.py`)
 
-Corre el ciclo real del agente vela por vela sobre TE, del 12-nov al 30-nov-2026 (5,156 velas de 5 min). Ejecuta a la apertura de la vela siguiente con un diferencial de compra-venta de 0.04 % y guarda sus resultados aparte de la operación en vivo.
+Corre el ciclo real del agente vela por vela sobre TE, del 12-nov al 30-nov-2026 (5,156 velas de 5 min, 18 días). Cada orden se ejecuta a la apertura de la vela siguiente con:
+- **deslizamiento:** diferencial de compra-venta de 0.04 %;
+- **comisión:** la de Alpaca, 0.25 % por lado.
 
-| Estrategia | Aciertos | Aciertos del modelo | Rendimiento neto | Operaciones | Acciones rechazadas |
-|---|---|---|---|---|---|
-| Modelo sin LLM | 51.5 % | 51.7 % | −41.3 % | 2,304 | 108 |
-| Agente con LLM | *en curso* | | | | |
-| Siempre en efectivo | 51.5 % | — | 0 % | 0 | — |
-| Comprar y mantener | 48.5 % | — | −17.7 % | 2 | — |
+Aplica el mismo stop loss, take profit y límites que el bot en vivo, y guarda sus resultados aparte de la operación en vivo (`resultados/replay/`).
+
+**Con los costos reales de Alpaca (comisión 0.25 % + diferencial 0.04 %):**
+
+| Estrategia | Aciertos | Aciertos del modelo | Rendimiento neto | Pérdida máxima (*drawdown*) | Días positivos | Peor día | Operaciones | Comisiones pagadas |
+|---|---|---|---|---|---|---|---|---|
+| Modelo sin LLM | 50.9 % | 51.7 % | **−64.9 %** | −64.8 % | 0 de 19 | −6.3 % | 374 | 28,814 USD |
+| Siempre en efectivo (referencia) | 51.5 % | — | 0 % | 0 % | — | — | 0 | 0 |
+| Comprar y mantener (referencia) | 48.5 % | — | −18.1 % | −22.2 % | — | — | 2 | — |
+
+Salidas del modelo sin LLM: 174 por señal, 13 por stop loss y 0 por take profit. Hubo 2,061 compras bloqueadas por el límite de pérdida diaria.
+
+**Sensibilidad, solo con el diferencial (sin comisión):** el mismo modelo pierde −43.0 % (*drawdown* −43.2 %) en 2,356 operaciones. De esas, gana el 42 %. Hubo 71 salidas por stop y 1 por take profit, y solo 1 de 19 días fue positivo.
+
+**Agente completo con LLM** (último día de TE, 29 al 30-nov, 288 velas, por el tiempo de inferencia):
+
+| Estrategia | Aciertos | Aciertos del modelo | Rendimiento neto | *Drawdown* | Operaciones | Rechazadas por riesgo | Respuestas inválidas del LLM | Latencia media |
+|---|---|---|---|---|---|---|---|---|
+| **Agente con LLM** | **51.6 %** | 48.4 % | −10.3 % | −10.3 % | 40 | 225 | 0 | 1.35 s |
+| Modelo sin LLM | 49.5 % | 48.4 % | −10.3 % | −10.3 % | 40 | 112 | — | — |
+| Siempre en efectivo | 49.5 % | — | 0 % | 0 % | 0 | — | — | — |
+| Comprar y mantener | 50.5 % | — | −2.4 % | −3.5 % | 2 | — | — | — |
+
+Ese día el LLM subió los aciertos de 49.5 % a 51.6 %: es el único de los cuatro que pasa del 50 %. Aun así, en dinero quedó igual que el modelo solo, porque:
+- las dos estrategias tocaron el límite de pérdida diaria de 5 % en los dos días calendario UTC del periodo, y de ahí en adelante el riesgo bloqueó las compras (225 rechazos);
+- el día es una muestra pequeña: la diferencia de 2 puntos son ~6 velas.
 
 **Cómo leer estos números:**
-- **Aciertos:** el agente acierta igual que la referencia más simple. A 5 minutos, ganarle claramente a "quedarse en efectivo" no es realista con estos datos.
-- **Dinero:** entrar y salir cada pocos minutos paga el diferencial miles de veces. Por eso la estrategia pierde dinero aunque acierte un poco más de la mitad de las veces. Es la razón por la que la evaluación del profesor cuenta aciertos y no ganancia, pero también es una advertencia: un acierto de 51 % no paga los costos de operar.
-- **Rechazos:** las 108 acciones rechazadas son compras bloqueadas por el límite de pérdida diaria. Demuestran que el riesgo actúa.
+- **Aciertos:** el modelo acierta 51.7 % en TE, apenas arriba de "siempre en efectivo" (51.5 %) y claramente arriba de "comprar y mantener" (48.5 %). Fuera de muestra, la ventaja en aciertos es real pero pequeña.
+- **Rentabilidad:** **después de costos no le gana a la referencia.** Un viaje redondo cuesta 0.54 % y BTC se mueve 0.13 % por vela, así que ni una ventaja de 1 o 2 puntos en aciertos alcanza a pagar la comisión. Por eso la mejor estrategia financiera en este periodo era no operar.
+- **Pérdida máxima y consistencia:** la pérdida diaria de 5 % se tocó prácticamente todos los días con comisión. Las 2,061 compras rechazadas muestran que el límite sí actúa: sin él, la pérdida sería mayor. Ningún día terminó positivo con costos reales: la estrategia **no es consistente** a 5 minutos.
+- **Stop loss:** con comisión se activó 13 veces. El take profit casi nunca: el modelo sale por señal antes de que el precio suba 1.2 %, porque decide cada 5 minutos.
+- **Qué haría falta para que fuera rentable** (no se aplicó, para no elegir reglas mirando TE):
+  - operar menos, solo con P(sube) mucho mayor a 50 %;
+  - horizontes más largos, donde el movimiento esperado supere el 0.54 % del viaje redondo;
+  - un broker con comisión de *maker* más baja.
 
-### Operación en vivo
+### Operación en vivo (Alpaca paper)
 
-El backend revisa cada 20 s si cerró una vela nueva. La primera decisión en vivo fue la vela de las 18:10 UTC del 30-nov-2026: P(sube) 50.2 %, el LLM propuso comprar, riesgo aprobó y la orden se ejecutó en Paper. El marcador de aciertos en vivo está en el panel y en `GET /estado`.
+El bot corrió en vivo del 30-nov 18:20 UTC al 1-dic 02:10 UTC con la cuenta de paper de Alpaca. Tenía la meta de detenerse solo al tener **10 decisiones calificadas con al menos 20 % de aciertos**.
+
+| Vela (UTC) | Quedó en | Vela siguiente | Acierto |
+|---|---|---|---|
+| 30-nov 18:20 · 18:25 · 18:30 | comprado | bajó | ✘ ✘ ✘ |
+| 1-dic 01:30 | efectivo (vendió) | subió 0.16 % | ✘ |
+| 1-dic 01:35 · 01:50 | efectivo | bajó | ✔ ✔ |
+| 1-dic 01:55 | comprado | subió 0.31 % | ✔ |
+| 1-dic 02:00 · 02:05 · 02:10 | efectivo | subió | ✘ ✘ ✘ |
+
+**Resultado:**
+- **3 aciertos de 10 (30 %).** El bot se detuvo solo a las 02:20 UTC, sin tomar una decisión de más.
+- **Patrimonio:** terminó en efectivo con 50,285.96 USD (+0.57 %, ya con comisiones). La cuenta de paper de Alpaca cuadra: 100,285.92 USD sobre 100,000.
+- **El 30 % no contradice el 51.7 % del backtest:** con solo 10 intentos el azar pesa mucho, y el intervalo de confianza al 95 % de 3/10 va de 7 % a 65 %.
 
 ## Cómo correrlo
 
@@ -132,7 +229,7 @@ cd backend
 python -m venv .venv && .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env         # pon BOT_API_KEY y, si tienes, las llaves de PAPER de Alpaca
-python -m pytest -q            # 17 pruebas
+python -m pytest -q            # 22 pruebas
 python entrenar.py             # opcional: regenera el modelo (ya viene versionado)
 uvicorn app.main:app --port 8000   # documentación en http://127.0.0.1:8000/docs
 
@@ -177,6 +274,9 @@ python replay.py --desde 2026-11-12T20:15 --hasta 2026-11-30T17:50
 | 9 | Botón detener | Bloquea órdenes y conserva la posición |
 
 Pruebas extra:
+- el plan de la operación (tamaño, stop loss y take profit) se fija al entrar y queda en la decisión;
+- el stop loss y el take profit venden **sin consultar al LLM**, aunque el LLM quiera mantener;
+- si no se toca ni el stop ni el objetivo, decide el LLM;
 - el LLM no puede vender sin posición;
 - la orden respeta exposición, precio ask y paso del par;
 - una orden rechazada por Alpaca no mueve la cartera;
@@ -199,10 +299,15 @@ Pruebas extra:
 | 0.1.0 | `feat: panel con pronóstico, indicadores, estado de riesgo, límites y registros` | UI completa del agente | Vue 3, Vite, TypeScript |
 | 0.1.0 | `feat: replay histórico y README de la versión 0.1.0` | Comparación diaria: modelo, agente y comprar y mantener | pandas, Ollama |
 | 0.2.0 | `feat: Alpaca a 5 minutos con paper trading y calificación de aciertos` | Fuente Alpaca, broker paper, modelo logístico de 5 min, aciertos por decisión, 17 pruebas, panel de aciertos, replay a 5 min | Alpaca API, scikit-learn, FastAPI, Vue 3, Ollama |
+| 0.2.0 | `fix: concilia la posición con Alpaca…` | La comisión que Alpaca cobra en BTC se toma de la posición real | Alpaca API |
+| 0.2.0 | `feat: paro automático al llegar a la meta de aciertos (10 intentos, 20 %)` | Corrida en vivo detenida sola con 3 de 10 aciertos | FastAPI, SQLite |
+| 0.3.0 | `feat: stop loss, take profit y backtest con comisión real de Alpaca` | Plan por operación (tamaño, SL, TP) antes de entrar, salidas con prioridad sobre el LLM, replay con 0.25 % de comisión, *drawdown* y consistencia diaria, 22 pruebas, capturas en el README | Python, SQLite, Vue 3, pytest |
 
 ## Límites conocidos
 
 - **Ventaja mínima:** a 5 min, el modelo apenas supera a "quedarse en efectivo" en aciertos (TE: 51.7 % contra 51.5 %). Con cientos de decisiones en vivo, el resultado puede caer entre 48 % y 55 % solo por azar.
-- **Costos de operar:** operar cada 5 min con el diferencial de Alpaca pierde dinero.
+- **Costos de operar:** con la comisión real de Alpaca (0.25 % por lado) la estrategia pierde 65 % en 18 días. No supera a la referencia después de costos.
+- **Stop y objetivo al cierre de vela:** se revisan cada 5 min, no dentro de la vela; la salida puede quedar por debajo del stop.
+- **Replay con LLM corto:** el agente completo con LLM se probó en un día de TE (288 velas) por el tiempo de inferencia local (~1.3 s por vela); el modelo sin LLM se probó en todo TE.
 - **Mercado delgado:** el mercado cripto de Alpaca tiene pocas operaciones (mediana de 2 por vela), y su precio puede diferir del de otros exchanges.
 - **Un solo activo y un periodo de prueba corto** (18 días).

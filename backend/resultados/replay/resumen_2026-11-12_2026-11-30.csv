@@ -1,0 +1,4 @@
+estrategia,inicio,fin,ciclos,aciertos,calificadas,aciertos_del_modelo,rendimiento_neto,max_drawdown,operaciones,win_rate,acciones_rechazadas,pausas,costos_usd,dias_positivos,peor_dia,salidas_senal,salidas_stop,salidas_take,latencia_llm_media_s
+modelo_sin_llm,2026-11-12T20:15,2026-11-30T17:50,5156,0.5095034910783554,5156,0.5172614429790535,-0.648845191349102,-0.6478978486408554,374,0.0213903743315508,2061.0,0.0,28814.355349719233,0.0,-0.06289375723456025,174.0,13.0,0.0,
+siempre_en_efectivo,2026-11-12T20:15,2026-11-30T17:50,5156,0.5145461598138091,5156,,0.0,0.0,0,,,,,,,,,,
+comprar_y_mantener,2026-11-12T20:15,2026-11-30T17:50,5156,0.48545384018619087,5156,,-0.18122275955184686,-0.22221021081569847,2,,,,,,,,,,

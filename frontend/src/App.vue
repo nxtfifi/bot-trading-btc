@@ -24,14 +24,15 @@ interface Estado {
   simbolo: string
   modelo: string
   regla: { umbral: number; filtro_sma20: boolean }
-  cartera: { efectivo: number; btc: number; modo: string; motivo_modo?: string }
+  cartera: { efectivo: number; btc: number; modo: string; motivo_modo?: string
+    plan?: { entrada: number; tamano_usd: number; cantidad: number; fecha: string; stop_loss: number; take_profit: number } }
   limites: Record<string, number>
   costo: number
   frecuencia: string
   tipo_modelo: string
   alpaca_paper: boolean
   aciertos: { decisiones: number; calificadas: number; aciertos: number; tasa: number | null; tasa_modelo: number | null }
-  decisiones: { fecha_vela: string; senal: string; accion_propuesta: string; accion_final: string; estado_riesgo: string; posicion_final: string; rendimiento_siguiente: number | null; acierto: number | null }[]
+  decisiones: { fecha_vela: string; senal: string; accion_propuesta: string; accion_final: string; estado_riesgo: string; posicion_final: string; salida: string | null; rendimiento_siguiente: number | null; acierto: number | null }[]
   ultima_decision: Decision | null
   patrimonio: Punto[]
   errores: Registro[]
@@ -114,6 +115,17 @@ onUnmounted(() => clearInterval(timer))
       <div><h2>Último cierre</h2><p>{{ ultimo ? usd(ultimo.precio) : '—' }}</p></div>
     </section>
 
+    <section v-if="estado" class="bloque">
+      <h2>Plan de la operación abierta (se fija al entrar)</h2>
+      <dl v-if="estado.cartera.plan">
+        <dt>Entrada</dt><dd>{{ usd(estado.cartera.plan.entrada) }} · vela {{ estado.cartera.plan.fecha }}</dd>
+        <dt>Tamaño</dt><dd>{{ usd(estado.cartera.plan.tamano_usd) }} ({{ estado.cartera.plan.cantidad.toFixed(6) }} BTC)</dd>
+        <dt>Stop loss</dt><dd class="rechazada">{{ usd(estado.cartera.plan.stop_loss) }}</dd>
+        <dt>Take profit</dt><dd class="aprobada">{{ usd(estado.cartera.plan.take_profit) }}</dd>
+      </dl>
+      <p v-else class="sub">Sin posición abierta. Al comprar se fijan tamaño, stop loss ({{ pct(estado.limites.STOP_LOSS, 1) }}) y take profit ({{ pct(estado.limites.TAKE_PROFIT, 1) }}).</p>
+    </section>
+
     <section v-if="estado?.ultima_decision" class="bloque">
       <h2>Última decisión · vela del {{ estado.ultima_decision.fecha_vela }} (UTC, cerrada)</h2>
       <dl>
@@ -132,10 +144,10 @@ onUnmounted(() => clearInterval(timer))
     <section v-if="estado?.decisiones.length" class="bloque">
       <h2>Últimas decisiones (acierto = quedó comprado y subió, o en efectivo y bajó)</h2>
       <div class="tabla"><table>
-        <thead><tr><th>Vela (UTC)</th><th>Señal</th><th>Propuesta</th><th>Final</th><th>Posición</th><th>Vela siguiente</th><th>Acierto</th></tr></thead>
+        <thead><tr><th>Vela (UTC)</th><th>Señal</th><th>Propuesta</th><th>Final</th><th>Salida</th><th>Posición</th><th>Vela siguiente</th><th>Acierto</th></tr></thead>
         <tbody><tr v-for="d in estado.decisiones" :key="d.fecha_vela">
           <td>{{ d.fecha_vela.slice(5).replace('T', ' ') }}</td><td>{{ d.senal }}</td><td>{{ d.accion_propuesta }}</td>
-          <td :class="d.estado_riesgo">{{ d.accion_final }}</td><td>{{ d.posicion_final }}</td>
+          <td :class="d.estado_riesgo">{{ d.accion_final }}</td><td>{{ d.salida ? { senal: 'señal', stop_loss: 'stop loss', take_profit: 'take profit' }[d.salida] : '' }}</td><td>{{ d.posicion_final }}</td>
           <td>{{ d.rendimiento_siguiente === null ? 'pendiente' : pct(d.rendimiento_siguiente, 3) }}</td>
           <td>{{ d.acierto === null ? '—' : d.acierto ? '✔' : '✘' }}</td>
         </tr></tbody>
@@ -148,6 +160,10 @@ onUnmounted(() => clearInterval(timer))
         <dt>Exposición máxima</dt><dd>{{ pct(estado.limites.EXPOSICION_MAX, 0) }} del patrimonio</dd>
         <dt>Pérdida diaria máxima</dt><dd>{{ pct(estado.limites.PERDIDA_DIARIA_MAX, 1) }}</dd>
         <dt>Antigüedad máxima del dato</dt><dd>{{ estado.limites.ANTIGUEDAD_MAX_HORAS }} h</dd>
+        <dt>Stop loss por operación</dt><dd>{{ pct(estado.limites.STOP_LOSS, 1) }} bajo la entrada</dd>
+        <dt>Take profit por operación</dt><dd>{{ pct(estado.limites.TAKE_PROFIT, 1) }} sobre la entrada</dd>
+        <dt>Dirección</dt><dd>solo largo (Alpaca no permite cortos en cripto)</dd>
+        <dt>Comisión</dt><dd>{{ pct(estado.costo) }} por lado (Alpaca, taker)</dd>
       </dl>
     </section>
 

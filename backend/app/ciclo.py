@@ -100,13 +100,31 @@ def ejecutar_paper(con, accion, cartera, fecha, precio_ref, cotizacion, limites,
                 return False
             cartera["efectivo"] -= monto + costo
             cartera["btc"] = round(cartera["btc"] + cantidad, 9)
+        # Plan de la operación, fijado al entrar: tamaño, stop loss y take profit contra el precio real de compra.
+        cartera["plan"] = {"entrada": precio, "tamano_usd": round(monto, 2), "cantidad": cartera["btc"], "fecha": fecha,
+                           "stop_loss": round(precio * (1 - limites["STOP_LOSS"]), 2), "take_profit": round(precio * (1 + limites["TAKE_PROFIT"]), 2)}
+        motivo += f" | plan: tamaño {monto:.2f} USD, SL {cartera['plan']['stop_loss']}, TP {cartera['plan']['take_profit']}"
     else:
         costo = monto * (config.COMISION_ALPACA if lleno else config.COSTO)  # en la venta Alpaca cobra en USD
         cartera["efectivo"] += monto - costo
         resto = lleno["posicion"] if lleno and lleno.get("posicion") is not None else round(max(cartera["btc"] - cantidad, 0.0), 9)
         cartera["btc"] = 0.0 if resto < reglas["minimo_base"] else resto  # polvo de redondeo: no es una posición operable
+        if cartera["btc"] == 0:
+            cartera.pop("plan", None)
     _registrar_orden(con, fecha, accion, precio_ref, precio, cantidad, monto, costo, "ejecutada_paper", motivo)
     return True
+
+
+def salida_forzada(cartera, cotizacion):
+    """Stop loss / take profit: se evalúan con el precio al que se podría vender (bid). Tienen prioridad sobre el modelo y el LLM."""
+    plan = cartera.get("plan")
+    if cartera["btc"] <= 0 or not plan:
+        return None
+    if cotizacion["compra"] <= plan["stop_loss"]:
+        return "stop_loss", f"stop loss: bid {cotizacion['compra']:.2f} <= {plan['stop_loss']} (entrada {plan['entrada']:.2f})"
+    if cotizacion["compra"] >= plan["take_profit"]:
+        return "take_profit", f"take profit: bid {cotizacion['compra']:.2f} >= {plan['take_profit']} (entrada {plan['entrada']:.2f})"
+    return None
 
 
 def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, usar_llm=True, broker=None, meta=None):
@@ -145,8 +163,18 @@ def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, u
     dist, vol = float(x.distancia_sma20.iloc[0]), float(x.volatilidad20.iloc[0])
     senal = modelo.senal(pronostico, dist)
 
+    try:
+        cot = cotizacion or fuente.cotizacion(config.SIMBOLO)
+    except fuente.DatosInvalidos as exc:
+        return pausar(con, cartera, "datos", f"sin cotización para ejecutar: {exc}")
+    forzada = salida_forzada(cartera, cot)
+
     accion_llm = latencia = None
-    if usar_llm:
+    salida = None
+    if forzada:  # la salida pactada al entrar no se negocia: ni el modelo ni el LLM pueden posponerla
+        salida, justificacion = forzada
+        propuesta = "vender"
+    elif usar_llm:
         datos = {"simbolo": config.SIMBOLO, "fecha_vela": fecha, "cierre": round(precio, 2),
                  "probabilidad_sube" if modelo.tipo == "logistica" else "pronostico_rendimiento": round(pronostico, 4),
                  "senal_modelo": senal, "distancia_sma20": round(dist, 5), "volatilidad20": round(vol, 5),
@@ -162,11 +190,9 @@ def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, u
     else:
         propuesta = propuesta_modelo(senal, cartera)
         justificacion = "estrategia del modelo sin LLM"
+    if salida is None and propuesta == "vender" and cartera["btc"] > 0:
+        salida = "senal"
 
-    try:
-        cot = cotizacion or fuente.cotizacion(config.SIMBOLO)
-    except fuente.DatosInvalidos as exc:
-        return pausar(con, cartera, "datos", f"sin cotización para ejecutar: {exc}")
     dia = fecha[:10]
     inicio = con.execute("SELECT total FROM patrimonio WHERE fecha_vela < ? ORDER BY fecha_vela DESC LIMIT 1", (dia,)).fetchone()
     accion_final, estado_riesgo, motivo = evaluar_riesgo(propuesta, cartera, cot["medio"], inicio["total"] if inicio else config.CAPITAL_INICIAL, limites, reglas)
@@ -174,15 +200,17 @@ def correr_ciclo(con, modelo, reglas, velas=None, ahora=None, cotizacion=None, u
         accion_final, estado_riesgo, motivo = "mantener", "rechazada", "orden rechazada por el simulador o por Alpaca (ver órdenes)"
     total = cartera["efectivo"] + cartera["btc"] * cot["medio"]
     posicion_final = "comprado" if cartera["btc"] > 0 else "efectivo"
+    plan = cartera.get("plan") or {}
     con.execute("INSERT INTO decisiones (fecha_vela, cierre, pronostico, distancia_sma20, volatilidad20, senal, accion_llm, justificacion, "
-                "latencia_llm, accion_propuesta, accion_final, estado_riesgo, motivo_riesgo, posicion_final, modelo_version, creada_utc) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "latencia_llm, accion_propuesta, accion_final, estado_riesgo, motivo_riesgo, posicion_final, modelo_version, creada_utc, "
+                "tamano_usd, stop_loss, take_profit, salida) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (fecha, precio, pronostico, dist, vol, senal, accion_llm, justificacion, latencia, propuesta, accion_final, estado_riesgo,
-                 motivo, posicion_final, modelo.version, db.ahora()))
+                 motivo, posicion_final, modelo.version, db.ahora(), plan.get("tamano_usd"), plan.get("stop_loss"), plan.get("take_profit"),
+                 salida if accion_final == "vender" else None))
     con.execute("INSERT INTO patrimonio VALUES (?,?,?,?,?) ON CONFLICT(fecha_vela) DO NOTHING", (fecha, cartera["efectivo"], cartera["btc"], cot["medio"], total))
     con.execute("INSERT INTO velas_procesadas VALUES (?,?,?)", (fecha, precio, db.ahora()))
     db.guardar_estado(con, cartera)
     con.commit()
     return {"resultado": "procesada", "fecha_vela": fecha, "pronostico": pronostico, "senal": senal, "accion_llm": accion_llm,
             "accion_propuesta": propuesta, "accion_final": accion_final, "estado_riesgo": estado_riesgo, "motivo": motivo,
-            "posicion_final": posicion_final, "patrimonio": total}
+            "posicion_final": posicion_final, "salida": salida, "patrimonio": total}
