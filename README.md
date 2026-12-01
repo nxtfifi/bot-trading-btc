@@ -1,5 +1,10 @@
 # Agente de trading BTC/USD — v0.3.0
 
+![versión 0.3.0](https://img.shields.io/badge/versi%C3%B3n-0.3.0-blue?style=flat-square) ![modo solo paper](https://img.shields.io/badge/modo-solo%20paper-red?style=flat-square) ![pruebas 22 passed](https://img.shields.io/badge/pruebas-22%20passed-brightgreen?style=flat-square&logo=pytest&logoColor=white) ![aciertos en vivo 3 de 10, 30 %](https://img.shields.io/badge/aciertos%20en%20vivo-3%20de%2010%20%C2%B7%2030%25-orange?style=flat-square)
+![Python 3.11.9](https://img.shields.io/badge/Python-3.11.9-3776AB?style=flat-square&logo=python&logoColor=white) ![FastAPI 0.141.1](https://img.shields.io/badge/FastAPI-0.141.1-009688?style=flat-square&logo=fastapi&logoColor=white) ![Uvicorn 0.34.3](https://img.shields.io/badge/Uvicorn-0.34.3-499848?style=flat-square) ![pandas 3.0.1](https://img.shields.io/badge/pandas-3.0.1-150458?style=flat-square&logo=pandas&logoColor=white) ![NumPy 2.4.1](https://img.shields.io/badge/NumPy-2.4.1-013243?style=flat-square&logo=numpy&logoColor=white) ![scikit-learn 1.8.0](https://img.shields.io/badge/scikit--learn-1.8.0-F7931E?style=flat-square&logo=scikitlearn&logoColor=white) ![SQLite 3.45.1](https://img.shields.io/badge/SQLite-3.45.1-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Alpaca paper API v2](https://img.shields.io/badge/Alpaca-paper%20API%20v2-FCD535?style=flat-square) ![Ollama 0.40.19](https://img.shields.io/badge/Ollama-0.40.19-000000?style=flat-square&logo=ollama&logoColor=white) ![Llama 3.2 3B Q4_K_M](https://img.shields.io/badge/Llama%203.2-3B%20Q4__K__M-0467DF?style=flat-square&logo=meta&logoColor=white) ![NVIDIA RTX 3050](https://img.shields.io/badge/NVIDIA-RTX%203050-76B900?style=flat-square&logo=nvidia&logoColor=white)
+![Vue 3.5.45](https://img.shields.io/badge/Vue-3.5.45-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white) ![Vite 8.3.8](https://img.shields.io/badge/Vite-8.3.8-646CFF?style=flat-square&logo=vite&logoColor=white) ![TypeScript 6.0.3](https://img.shields.io/badge/TypeScript-6.0.3-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Node.js 25.2.1](https://img.shields.io/badge/Node.js-25.2.1-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![pytest 9.2.0](https://img.shields.io/badge/pytest-9.2.0-0A9EDC?style=flat-square&logo=pytest&logoColor=white)
+
 Agente financiero de **paper trading** sobre BTC/USD con **velas de 5 minutos de Alpaca**. En cada vela cerrada repite el mismo ciclo:
 
 1. **Observa** los datos.
@@ -40,78 +45,41 @@ Qué muestra, de arriba hacia abajo:
 
 ## Arquitectura
 
-### Componentes
-
-Cada caja es un proceso o servicio separado. Las flechas punteadas cruzan a Internet; el resto corre en la máquina local.
-
 ```mermaid
-flowchart TB
-    U(["Usuario<br/>navegador"])
-
-    subgraph FE["Frontend · Vue 3 + Vite + TypeScript · localhost:5173"]
-        UI["App.vue<br/>panel y controles"]
-        PX["Proxy de Vite<br/>agrega X-API-Key<br/>del lado del servidor"]
-    end
-
-    subgraph BE["Backend · FastAPI + Uvicorn · 127.0.0.1:8000"]
-        API["main.py<br/>endpoints con X-API-Key"]
-        LOOP["Bucle cada 20 s<br/>solo actúa con vela nueva"]
-        CIC["ciclo.py<br/>datos → modelo → SL/TP → LLM<br/>→ riesgo → paper → registro"]
-        MOD["modelo.py<br/>regresión logística<br/>artefactos JSON con SHA-256"]
-        RSK["Reglas de riesgo<br/>deterministas"]
-        ALP["alpaca.py<br/>solo URLs de datos<br/>y de paper"]
-        LLM["llm.py<br/>valida el JSON<br/>reintentos y pausa"]
-        DB[("SQLite<br/>bot.db")]
-        ENV[/"backend/.env<br/>llaves (gitignored)"/]
-    end
-
-    OLL["Ollama 0.40.19<br/>llama3.2:3b<br/>GPU RTX 3050 local"]
-    AD["Alpaca Market Data<br/>v1beta3 cripto"]
-    AP["Alpaca Paper Trading<br/>API v2"]
-    AR["Alpaca real<br/>api.alpaca.markets"]
-
-    U --> UI --> PX -->|"HTTP + X-API-Key"| API
-    API --> CIC
-    LOOP --> CIC
-    CIC --> MOD
-    CIC --> RSK
-    CIC --> LLM
-    CIC --> ALP
-    CIC --> DB
-    API --> DB
-    ENV -.->|"lee llaves"| ALP
-    LLM -->|"127.0.0.1:11434<br/>sin llaves ni herramientas"| OLL
-    ALP -.->|"velas y cotización"| AD
-    ALP -.->|"órdenes paper"| AP
-    ALP -.-x|"bloqueado"| AR
+flowchart LR
+    UI["Vue + Vite<br/>panel"] -->|X-API-Key| API["FastAPI<br/>backend"]
+    API --> C{{"Ciclo cada<br/>vela de 5 min"}}
+    C --> M["Modelo<br/>logístico"]
+    C --> L["Ollama<br/>LLM local"]
+    C --> R["Riesgo<br/>+ SL/TP"]
+    C --> DB[("SQLite")]
+    R --> AP["Alpaca<br/>paper"]
+    AP -.-x X["Cuenta real<br/>bloqueada"]
 ```
 
-### Ciclo de una decisión
-
-Las salidas por stop loss y take profit, y las reglas de riesgo, quedan **fuera** del alcance del LLM: el LLM solo propone.
+<details>
+<summary><b>Ciclo de una decisión</b> (clic para ver)</summary>
 
 ```mermaid
-flowchart TD
-    A["Cierra una vela de 5 min"] --> B{"¿Datos válidos<br/>y frescos?"}
-    B -- no --> P["Pausa + registro<br/>de error"]
-    B -- sí --> C["Califica el acierto<br/>de la decisión anterior"]
-    C --> M{"¿Meta de aciertos<br/>alcanzada?"}
-    M -- sí --> D["Detenido<br/>sin liquidar"]
-    M -- no --> E["Modelo: P(sube)<br/>y señal"]
-    E --> F{"¿Hay posición y el bid<br/>tocó el stop loss o el take profit?"}
-    F -- sí --> V["Propuesta = vender<br/>sin consultar al LLM"]
-    F -- no --> G["LLM local propone<br/>comprar / mantener / vender<br/>+ justificación"]
-    G --> H{"¿JSON válido?"}
-    H -- no --> P
-    H -- sí --> R
-    V --> R{"Reglas de riesgo<br/>modo · saldo · exposición<br/>pérdida diaria · sin cortos"}
-    R -- rechazada --> K["Mantener"]
-    R -- aprobada --> O["Orden en Alpaca paper<br/>+ simulador local<br/>plan: tamaño, SL, TP"]
-    O --> S[("SQLite: decisión, orden,<br/>patrimonio, vela procesada")]
-    K --> S
+flowchart LR
+    A["Vela<br/>cerrada"] --> B["Valida<br/>datos"] --> C["Modelo<br/>P(sube)"] --> D{"¿Toca<br/>SL/TP?"}
+    D -- sí --> V["Vende"]
+    D -- no --> E["LLM<br/>propone"] --> F{"Riesgo"}
+    V --> F
+    F -- aprobada --> G["Orden<br/>paper"] --> H[("Registro")]
+    F -- rechazada --> H
 ```
 
-### Estructura del repositorio
+1. **Datos:** si están viejos o incompletos, se pausa.
+2. **SL/TP:** si se tocó el stop loss o el take profit, se vende sin preguntarle al LLM.
+3. **LLM:** si no, el LLM local propone la acción y la justifica. Un JSON inválido pausa el bot.
+4. **Riesgo:** las reglas deterministas aprueban o rechazan.
+5. **Orden y registro:** se envía a Alpaca paper y todo queda en SQLite.
+
+</details>
+
+<details>
+<summary><b>Estructura del repositorio</b> (clic para ver)</summary>
 
 ```
 bot-trading-btc/
@@ -137,38 +105,35 @@ bot-trading-btc/
 └── iniciar_bot.ps1        # arranca el backend en segundo plano
 ```
 
-## Tecnologías y versiones
+</details>
 
-Versiones exactas con las que se desarrolló, probó y corrió el bot en vivo.
+<details>
+<summary><b>Tecnologías y versiones exactas</b> (clic para ver la tabla)</summary>
 
 | Capa | Tecnología | Versión | Uso |
 |---|---|---|---|
-| Lenguaje backend | Python | 3.11.9 | Todo el backend, el entrenamiento y el replay |
-| API | FastAPI | 0.141.1 | Endpoints autenticados con `X-API-Key` |
-| Servidor | Uvicorn | 0.34.3 | Servidor ASGI; ciclo cada 20 s (actúa solo al cerrar una vela nueva) |
-| Validación | Pydantic | 2.13.4 | Esquema de `PUT /config` con rangos |
-| Configuración | python-dotenv | 1.2.2 | Lee `backend/.env` (llaves y límites) |
-| Datos | pandas | 3.0.1 | Velas, variables y métricas |
-| Datos | NumPy | 2.4.1 | Cálculo numérico |
-| Modelo | scikit-learn | 1.8.0 | Regresión logística y escalador (entrenamiento) |
+| Backend | Python | 3.11.9 | Backend, entrenamiento y replay |
+| API | FastAPI | 0.141.1 | Endpoints con `X-API-Key` |
+| Servidor | Uvicorn | 0.34.3 | Servidor ASGI y bucle cada 20 s |
+| Validación | Pydantic | 2.13.4 | Esquema de `PUT /config` |
+| Configuración | python-dotenv | 1.2.2 | Lee `backend/.env` |
+| Datos | pandas / NumPy | 3.0.1 / 2.4.1 | Velas, variables y métricas |
+| Modelo | scikit-learn | 1.8.0 | Regresión logística y escalador |
 | Persistencia | SQLite | 3.45.1 | Decisiones, órdenes, patrimonio, errores y eventos |
-| Datos de mercado | Alpaca Market Data API | v1beta3 (cripto) | Velas de 5 min y cotización compra/venta de BTC/USD |
-| Broker | Alpaca Trading API (paper) | v2 | Órdenes de mercado, posición y cuenta en `paper-api.alpaca.markets` |
-| IA local | Ollama | 0.40.19 | Servidor de LLM en `127.0.0.1:11434` |
-| Modelo de lenguaje | Llama 3.2 3B (`llama3.2:3b`) | Q4_K_M, 2.0 GB | Propone la acción con justificación en JSON |
-| GPU | NVIDIA GeForce RTX 3050 Laptop 6 GB | driver 610.74 | Inferencia local del LLM (~1.3 s por decisión) |
-| Lenguaje frontend | TypeScript | 6.0.3 | Tipos del panel |
-| UI | Vue | 3.5.45 | Panel con aciertos, decisiones y controles |
-| Build | Vite | 8.3.8 | Servidor de desarrollo y proxy con la clave |
-| Build | @vitejs/plugin-vue | 6.0.11 | Soporte de Vue en Vite |
-| Tipos | vue-tsc | 3.3.14 | Revisión de tipos en `npm run build` |
-| Entorno JS | Node.js / npm | 25.2.1 / 11.6.2 | Instalar y correr el frontend |
-| Pruebas | pytest | 9.2.0 | 22 pruebas: los nueve errores del protocolo, stop loss / take profit y controles extra |
-| Pruebas | httpx | 0.28.1 | Cliente de pruebas de FastAPI |
-| Control de versiones | Git | 2.51.0 | Historial por versión (ver abajo) |
-| Sistema operativo | Windows 11 | — | Máquina donde corre el bot |
+| Datos de mercado | Alpaca Market Data | v1beta3 | Velas de 5 min y cotización de BTC/USD |
+| Broker | Alpaca Trading (paper) | v2 | Órdenes, posición y cuenta de paper |
+| IA local | Ollama | 0.40.19 | Servidor del LLM en `127.0.0.1` |
+| LLM | Llama 3.2 3B | Q4_K_M | Propone la acción en JSON |
+| GPU | RTX 3050 Laptop 6 GB | driver 610.74 | Inferencia local (~1.3 s) |
+| Frontend | Vue / Vite / TypeScript | 3.5.45 / 8.3.8 / 6.0.3 | Panel |
+| Tipos | vue-tsc | 3.3.14 | Revisión de tipos |
+| Entorno JS | Node.js / npm | 25.2.1 / 11.6.2 | Correr el frontend |
+| Pruebas | pytest / httpx | 9.2.0 / 0.28.1 | 22 pruebas |
+| Control de versiones | Git | 2.51.0 | Historial por versión |
 
-Las versiones de Python están fijadas en `backend/requirements.txt` y las del frontend en `frontend/package-lock.json`.
+Fijadas en `backend/requirements.txt` y `frontend/package-lock.json`.
+
+</details>
 
 ## Qué cuenta como acierto
 
@@ -426,6 +391,8 @@ Pruebas extra:
 | 0.3.0 | `feat: stop loss, take profit y backtest con comisión real de Alpaca` | Plan por operación (tamaño, SL, TP) antes de entrar, salidas con prioridad sobre el LLM, replay con 0.25 % de comisión, *drawdown* y consistencia diaria, 22 pruebas, capturas en el README | Python, SQLite, Vue 3, pytest |
 | 0.3.0 | `docs: captura del panel con el motivo de salida y leyenda de colores` | Captura actualizada | Playwright |
 | 0.3.0 | `docs: diagramas de arquitectura y versiones exactas de las tecnologías` | Diagrama de componentes, ciclo de decisión y estructura del repo; tabla de versiones; `requirements.txt` con versiones fijas | Mermaid, Markdown |
+| 0.3.0 | `docs: diagrama de componentes en vertical para que se lea` | Ajuste de diagrama | Mermaid |
+| 0.3.0 | `docs: insignias de tecnologías arriba y diagramas compactos` | Insignias con versión y logo de cada tecnología; un diagrama chico de componentes, el resto plegable | shields.io, Mermaid |
 
 ## Límites conocidos
 
